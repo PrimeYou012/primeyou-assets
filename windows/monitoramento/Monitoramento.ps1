@@ -8,11 +8,25 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.2.0'
+$versaoMonitoramento = '1.2.1'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
 function Get-Destino { Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'PrimeYou-Monitoramento' }
+
+function Get-PoliticaTarefas {
+    # SYSTEM nao herda CurrentUser do instalador. Nao substituir politicas administrativas.
+    foreach($escopo in 'MachinePolicy','UserPolicy','LocalMachine'){
+        $politica=[string](Get-ExecutionPolicy -Scope $escopo)
+        if($politica -in 'Restricted','AllSigned'){
+            throw "Politica $escopo ($politica) incompativel com o PS1 atual. Consulte a administracao do Windows."
+        }
+    }
+    if((Get-ExecutionPolicy -Scope MachinePolicy) -eq 'Undefined' -and (Get-ExecutionPolicy -Scope LocalMachine) -eq 'Undefined'){
+        return ' -ExecutionPolicy RemoteSigned'
+    }
+    return ''
+}
 
 function New-Tarefas {
     param([string]$Destino)
@@ -23,8 +37,9 @@ function New-Tarefas {
     $login=New-ScheduledTaskTrigger -AtLogOn
     $login.Delay='PT30S'
     $login.Repetition=(New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)).Repetition
+    $politica=Get-PoliticaTarefas
     foreach($tipo in 'Inicializacao','Sessao'){
-        $argsAcao='-NoProfile -NonInteractive -File "' + $agt + '" -Modo ' + $tipo
+        $argsAcao='-NoProfile -NonInteractive' + $politica + ' -File "' + $agt + '" -Modo ' + $tipo
         $acao=New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument $argsAcao -WorkingDirectory $Destino
         if($tipo -eq 'Inicializacao'){
             $gatilho=$inicio
@@ -66,6 +81,34 @@ function Salvar-Texto([string]$Caminho,[string]$Texto){
             [IO.File]::Replace($tmp,$Caminho,[System.Management.Automation.Language.NullString]::Value)
         }else{[IO.File]::Move($tmp,$Caminho)}
     }finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp}}
+}
+
+function Testar-Tarefa([string]$Tipo,[string]$Destino){
+    $nome="PrimeYou-Monitoramento-$Tipo"
+    $relatorio=Join-Path $Destino "Relatorio-$Tipo.txt"
+    $antes=(Get-ScheduledTaskInfo -TaskName $nome -TaskPath '\').LastRunTime
+    $inicio=Get-Date
+    Write-Host "[TESTE] Executando $nome. Aguarde o resultado do envio..."
+    Start-ScheduledTask -TaskName $nome -TaskPath '\'
+    do {
+        Start-Sleep -Seconds 2
+        $info=Get-ScheduledTaskInfo -TaskName $nome -TaskPath '\'
+        $estado=(Get-ScheduledTask -TaskName $nome -TaskPath '\').State
+        if($info.LastRunTime -gt $antes -and $estado -notin 'Running','Queued' -and $info.LastTaskResult -ne 267009){
+            $novo=(Test-Path -LiteralPath $relatorio) -and (Get-Item -LiteralPath $relatorio).LastWriteTime -ge $inicio
+            if(!$novo){
+                throw "$nome nao gerou relatorio (codigo $($info.LastTaskResult)). Consulte o log Microsoft-Windows-PowerShell/Operational, evento 4100."
+            }
+            $linhas=Get-Content -LiteralPath $relatorio -Encoding UTF8
+            $linhas | Where-Object {$_ -match '^\[(FALHA|AVISO|IGNORADO)\]'} | ForEach-Object {Write-Host $_}
+            if($info.LastTaskResult -ne 0 -or $linhas -notcontains '[SUCESSO] Envio e verificacao no Backblaze B2'){
+                throw "$nome com falha ou coleta parcial (codigo $($info.LastTaskResult)). Consulte $relatorio"
+            }
+            Write-Host "[SUCESSO] $Tipo executada pelo SYSTEM e confirmada no Backblaze B2."
+            return
+        }
+    }while(((Get-Date)-$inicio).TotalSeconds -lt 250)
+    throw "Tempo esgotado aguardando $nome. Confira o Agendador."
 }
 
 function Instalar-Agente {
@@ -122,9 +165,13 @@ function Instalar-Agente {
         }
         throw $falha
     }
-    Write-Host "[SUCESSO] Instalado em $destino"
-    Start-ScheduledTask -TaskName 'PrimeYou-Monitoramento-Inicializacao'
-
+    Write-Host "[SUCESSO] Arquivos instalados em $destino"
+    Testar-Tarefa 'Inicializacao' $destino
+    if((Get-CimInstance Win32_ComputerSystem).UserName){
+        Testar-Tarefa 'Sessao' $destino
+    }else{
+        Write-Host '[AVISO] Sem usuario no console. A tarefa de sessao sera executada no proximo login.'
+    }
 }
 
 

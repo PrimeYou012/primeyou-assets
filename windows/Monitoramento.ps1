@@ -16,7 +16,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.1.1'
+$versaoMonitoramento = '1.1.2'
 $chavePublicacao = 'sOjcZeTkJSIL+dOZYHNCYNXp6sh91prLPTt/M/w8Vege6E8fxCUntHUYTvWCTerHNjtuK3tPyqJqKU7i54ViAwrcgA7p6P1xi6oKpO02v9Tpap4HEJWR5qEXOsakRsSBkahgfgNCIbcKa8CpYwTX8VC/3/k7/ARv6jUqrcFJs2NRR6zXAM3ZQcnHJ0Kd/OoIMfZQgscoNP1APO7fv1GCAToi2l5NwRJyU85uerMd5rrodiqYJanKzMjsNo46Yyes+Wd/17D2A/Xh7x+zHr4HXUnfmHL44Vc6l4SgBu65mfRAB1m/kBUoyBMZQYZVbUHmFedAnvwfSrx39oN4W/UxQVORk5KSio+Op/LlD5sKvkgvMRjEIzoFmleLwOZsBudZmvgVL0n5s7AfflvZobmXjpIat8zR2BqVeUaOuIxD1SwS4dX/nFfVj3A4Alqku2ggr3++R3IEBDDLNTTr/cmVsawoDZYXjm9UUVIbwbdZ6Mm8HvuWW50Th/LwbaC/xRlN'
 function Atualizar-Monitoramento {
     $base = 'https://raw.githubusercontent.com/PrimeYou012/primeyou-assets/main/windows'
@@ -104,13 +104,78 @@ if ($configLocal -notlike '__*') {
     $acesso = $null
     $segredo = $null
 }
+function Install-StatusMonitoramento([string]$Diretorio) {
+    # Aplicativo de bandeja do Windows. O script executa no mesmo processo do indicador.
+    $codigo = @'
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Management.Automation;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+[assembly: System.Reflection.AssemblyTitle("PrimeYou - Monitoramento")]
+[assembly: System.Reflection.AssemblyDescription("Monitoramento de maquinas PrimeYou")]
+public static class PrimeYouMonitoramento {
+    [STAThread]
+    public static int Main(string[] args) {
+        string pasta = AppDomain.CurrentDomain.BaseDirectory;
+        string arquivo = Path.Combine(pasta, "Monitoramento.ps1");
+        string log = Path.Combine(pasta, "Relatorio.txt");
+        if (args.Length != 1 || !String.Equals(args[0], arquivo, StringComparison.OrdinalIgnoreCase)) return 1;
+        using (var status = new NotifyIcon())
+        using (var menu = new ContextMenuStrip())
+        using (var relogio = new Timer()) {
+            status.Icon = SystemIcons.Information;
+            status.Text = "PrimeYou - Monitoramento de maquina e localizacao permitida";
+            menu.Items.Add("PrimeYou - Monitoramento em andamento").Enabled = false;
+            menu.Items.Add("Abrir relatorio", null, delegate {
+                if (File.Exists(log)) Process.Start(Path.Combine(Environment.SystemDirectory, "notepad.exe"), "\"" + log + "\"");
+            });
+            status.ContextMenuStrip = menu;
+            status.Visible = true;
+            var rotina = Task.Run(() => {
+                try {
+                    using (var ps = PowerShell.Create()) {
+                        ps.AddCommand(arquivo).AddParameter("Agendado").Invoke();
+                        object resultado = ps.Runspace.SessionStateProxy.GetVariable("LASTEXITCODE");
+                        return resultado == null ? (ps.HadErrors ? 1 : 0) : Convert.ToInt32(resultado);
+                    }
+                } catch (Exception e) {
+                    File.AppendAllText(log, Environment.NewLine + "[FALHA] Monitoramento: " + e.GetType().Name + Environment.NewLine);
+                    return 1;
+                }
+            });
+            relogio.Interval = 250;
+            relogio.Tick += delegate { if (rotina.IsCompleted) Application.ExitThread(); };
+            relogio.Start();
+            Application.Run();
+            status.Visible = false;
+            return rotina.IsFaulted ? 1 : rotina.Result;
+        }
+    }
+}
+'@
+    $destino = Join-Path $Diretorio 'PrimeYou.Monitoramento.exe'
+    $temp = Join-Path $Diretorio ("PrimeYou." + [guid]::NewGuid().ToString('N') + '.exe')
+    try {
+        Add-Type -TypeDefinition $codigo -ReferencedAssemblies 'System.dll','System.Core.dll','System.Windows.Forms.dll','System.Drawing.dll',([System.Management.Automation.PowerShell].Assembly.Location) -OutputAssembly $temp -OutputType WindowsApplication -ErrorAction Stop
+        if (Test-Path -LiteralPath $destino) {
+            [IO.File]::Replace($temp,$destino,[System.Management.Automation.Language.NullString]::Value)
+        } else { [IO.File]::Move($temp,$destino) }
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue }
+    }
+    return $destino
+}
 if ($Instalar) {
     if (!$chaveB2 -or !$BucketId -or !$KeyId) { throw 'Complete as credenciais no BAT.' }
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $tarefa = 'PrimeYou-Monitoramento-' + $id.User.Value
     $programa = Join-Path $Pasta 'Monitoramento.ps1'
     if ((Get-Item -LiteralPath $PSCommandPath).FullName -ne (Get-Item -LiteralPath $programa).FullName) { throw 'Execute o instalador BAT.' }
-    $acao = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -File "' + $programa + '" -Agendado')
+    $indicador = Install-StatusMonitoramento $Pasta
+    $acao = New-ScheduledTaskAction -Execute $indicador -Argument ('"' + $programa + '"')
     $gatilho = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
     $conta = New-ScheduledTaskPrincipal -UserId $id.User.Value -LogonType Interactive -RunLevel Limited
     $opcoes = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 4)

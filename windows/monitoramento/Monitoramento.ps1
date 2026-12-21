@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.2.2'
+$versaoMonitoramento = '1.2.3'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -118,6 +118,39 @@ function Instalar-Agente {
     Proteger-Pasta $destino
     $arquivo=Join-Path $destino 'Monitoramento.ps1'
     $tarefas=@(New-Tarefas $destino)
+    $controle=Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Localizacao - Time de TI.bat'
+    $comandos=@"
+@echo off
+setlocal
+title Time de TI - Localizacao
+echo Esta escolha vale para sua conta neste computador, inclusive nos proximos logins.
+echo Autorizar permite enviar as coordenadas ao Backblaze do Time de TI a cada
+echo 5 minutos durante a sessao para gestao e seguranca corporativa.
+echo Para revogar, abra este arquivo novamente e escolha R.
+choice /C ARC /M "Autorizar (A), revogar (R) ou cancelar (C)"
+if errorlevel 3 exit /b
+if not errorlevel 1 exit /b
+if errorlevel 2 (set "opcao=Nao") else (set "opcao=Sim")
+reg add "HKCU\Software\TimeTI\Monitoramento" /v CoordenadasB2 /t REG_SZ /d "%opcao%" /f
+if errorlevel 1 goto erro
+echo Autorizacao de localizacao: %opcao%. Efeito na proxima coleta.
+pause
+exit /b 0
+:erro
+echo Falha ao salvar a escolha.
+pause
+exit /b 1
+"@
+    if((Test-Path -LiteralPath $controle) -and [IO.File]::ReadAllText($controle).Trim() -ne $comandos.Trim()){
+        throw 'Ja existe outro arquivo Localizacao - Time de TI.bat na area de trabalho publica.'
+    }
+    if(!(Test-Path -LiteralPath $controle)){
+        $stream=[IO.File]::Open($controle,'CreateNew','Write','None')
+        try{
+            $ascii=[Text.Encoding]::ASCII.GetBytes(($comandos -replace '\r?\n',"`r`n"))
+            $stream.Write($ascii,0,$ascii.Length)
+        }finally{$stream.Dispose()}
+    }
     $conteudo=[IO.File]::ReadAllText($PSCommandPath)
     $marca='__CONFIG_'+'DPAPI__'
     if([regex]::Matches($conteudo,$marca).Count -ne 1){throw 'Modelo invalido.'}
@@ -168,7 +201,10 @@ function Instalar-Agente {
     Write-Host "[SUCESSO] Arquivos instalados em $destino"
     Testar-Tarefa 'Inicializacao' $destino
     if((Get-CimInstance Win32_ComputerSystem).UserName){
-        Testar-Tarefa 'Sessao' $destino
+        $teste=Join-Path $destino 'TesteInstalacao.txt'
+        Salvar-Texto $teste ([string]$PID)
+        try{Testar-Tarefa 'Sessao' $destino}
+        finally{Remove-Item -LiteralPath $teste -ErrorAction SilentlyContinue}
     }else{
         Write-Host '[AVISO] Sem usuario no console. A tarefa de sessao sera executada no proximo login.'
     }
@@ -329,6 +365,10 @@ function Get-DiscoSistema([string]$unidade){
 }
 
 function Get-PermissaoPosicao {
+    $teste=Join-Path $Pasta 'TesteInstalacao.txt'
+    if((Test-Path -LiteralPath $teste) -and (Get-Item -LiteralPath $teste).LastWriteTime -gt (Get-Date).AddMinutes(-5)){
+        return 'Teste de instalacao sem localizacao'
+    }
     # A tarefa nao muda o registro nem inicia o servico. Respeita a opcao do dispositivo e da sessao.
     $caminho='Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'
     if(!('PrimeYou.Sessao' -as [type])){
@@ -354,11 +394,11 @@ namespace PrimeYou {
     $avisoLido=Join-Path $Pasta "AvisoTI-$sid.txt"
     if(!(Test-Path -LiteralPath $avisoLido)){
         $titulo='Time de TI'
-        $aviso='O Time de TI coleta dados de hardware, usuário, rede e desempenho deste equipamento para gestão e segurança corporativa. Os relatórios são enviados ao Backblaze a cada 5 minutos durante a sessão. As coordenadas só são incluídas com autorização prévia. Para autorizar ou revogar, solicite ao Time de TI o arquivo Localizacao.bat. OK confirma apenas a leitura.'
+        $aviso='O Time de TI coleta dados de hardware, usuário, rede e desempenho deste equipamento para gestão e segurança corporativa. Os relatórios são enviados ao Backblaze a cada 5 minutos durante a sessão. As coordenadas só são incluídas com autorização prévia. Para autorizar ou revogar, abra Localizacao - Time de TI.bat na área de trabalho. OK confirma apenas a leitura.'
         $resposta=0
         $ok=[PrimeYou.Sessao]::WTSSendMessageW([IntPtr]::Zero,$sessao,$titulo,2*$titulo.Length,$aviso,2*$aviso.Length,0x40,45,[ref]$resposta,$true)
-        if(!$ok -or $resposta -ne 1){return 'Aviso pendente'}
-        Salvar-Texto $avisoLido 'Lido'
+        if(!$ok){return 'Aviso pendente'}
+        Salvar-Texto $avisoLido 'Exibido'
     }
     if((Get-ItemPropertyValue -LiteralPath "HKLM:\$caminho" -Name Value -ErrorAction SilentlyContinue) -ne 'Allow'){return 'Localizacao desativada no dispositivo'}
     if((Get-Service lfsvc -ErrorAction SilentlyContinue).Status -ne 'Running'){return 'Servico de localizacao inativo'}

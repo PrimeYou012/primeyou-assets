@@ -16,7 +16,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.1.0'
+$versaoMonitoramento = '1.1.1'
 $chavePublicacao = 'sOjcZeTkJSIL+dOZYHNCYNXp6sh91prLPTt/M/w8Vege6E8fxCUntHUYTvWCTerHNjtuK3tPyqJqKU7i54ViAwrcgA7p6P1xi6oKpO02v9Tpap4HEJWR5qEXOsakRsSBkahgfgNCIbcKa8CpYwTX8VC/3/k7/ARv6jUqrcFJs2NRR6zXAM3ZQcnHJ0Kd/OoIMfZQgscoNP1APO7fv1GCAToi2l5NwRJyU85uerMd5rrodiqYJanKzMjsNo46Yyes+Wd/17D2A/Xh7x+zHr4HXUnfmHL44Vc6l4SgBu65mfRAB1m/kBUoyBMZQYZVbUHmFedAnvwfSrx39oN4W/UxQVORk5KSio+Op/LlD5sKvkgvMRjEIzoFmleLwOZsBudZmvgVL0n5s7AfflvZobmXjpIat8zR2BqVeUaOuIxD1SwS4dX/nFfVj3A4Alqku2ggr3++R3IEBDDLNTTr/cmVsawoDZYXjm9UUVIbwbdZ6Mm8HvuWW50Th/LwbaC/xRlN'
 function Atualizar-Monitoramento {
     $base = 'https://raw.githubusercontent.com/PrimeYou012/primeyou-assets/main/windows'
@@ -172,6 +172,36 @@ function Enable-LocalizacaoManual {
         }
     }
 }
+function Start-ServicoLocalizacao {
+    $etapa = 'consulta'
+    try {
+        $svc = Get-Service -Name lfsvc -ErrorAction Stop
+        if ($svc.Status -eq 'Running') { return 'Em execucao' }
+        $limite = [TimeSpan]::FromSeconds(12)
+        if ($svc.Status -eq 'StopPending') { $svc.WaitForStatus('Stopped',$limite) }
+        if ($svc.Status -eq 'PausePending') { $svc.WaitForStatus('Paused',$limite) }
+        if ($svc.Status -eq 'Paused') {
+            $etapa = 'retomada'
+            Resume-Service -Name lfsvc -ErrorAction Stop
+        } elseif ($svc.Status -eq 'Stopped') {
+            if ($svc.StartType -eq 'Disabled') {
+                $policy = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors' -ErrorAction SilentlyContinue
+                if ($policy.DisableLocation -eq 1 -or $policy.DisableWindowsLocationProvider -eq 1 -or $policy.DisableSensors -eq 1) {
+                    return 'Desativado por politica'
+                }
+                $etapa = 'alterar de Desativado para Manual (requer administrador)'
+                Set-Service -Name lfsvc -StartupType Manual -ErrorAction Stop
+            }
+            $etapa = 'inicializacao'
+            Start-Service -Name lfsvc -ErrorAction Stop
+        }
+        $etapa = 'espera pelo servico'
+        $svc.WaitForStatus('Running',$limite)
+        return 'Iniciado'
+    } catch {
+        return "Falha na etapa de $etapa"
+    }
+}
 function Get-Coordenadas {
     $dados = [ordered]@{Estado='Nao consultada'; Latitude=$null; Longitude=$null; PrecisaoMetros=$null; Data=$null}
     if (!$Localizacao -and !$AbrirConfiguracoes) { return $dados }
@@ -254,8 +284,17 @@ $so = Get-CimInstance Win32_OperatingSystem
 $pc = Get-CimInstance Win32_ComputerSystem
 $win = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 if ($Manual) { Enable-LocalizacaoManual }
+$estadoServico = 'Nao consultado'
+if ($Localizacao -or $AbrirConfiguracoes) {
+    $estadoServico = Start-ServicoLocalizacao
+    Registrar-Rotina "Servico de localizacao (lfsvc) - $estadoServico" ($estadoServico -in 'Em execucao','Iniciado')
+    if (!$Automatico) { Write-Host "Servico de localizacao (lfsvc): $estadoServico" }
+}
 $geo = Get-Coordenadas
-Registrar-Rotina 'Coordenadas' ($null -ne $geo.Latitude -and $null -ne $geo.Longitude)
+$geo['Servico'] = $estadoServico
+$motivo = $geo.Estado
+if ($motivo -match 'Denied') { $motivo = 'Acesso negado pelo Windows' }
+Registrar-Rotina "Coordenadas - $motivo" ($null -ne $geo.Latitude -and $null -ne $geo.Longitude)
 if ($Manual) {
     Write-Host "Localizacao: $($geo.Estado)"
     if ($null -eq $geo.Latitude) { Write-Warning 'Sem coordenadas nesta coleta. Tente novamente em alguns instantes.' }

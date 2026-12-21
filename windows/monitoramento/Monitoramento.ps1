@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.2.1'
+$versaoMonitoramento = '1.2.2'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -331,8 +331,6 @@ function Get-DiscoSistema([string]$unidade){
 function Get-PermissaoPosicao {
     # A tarefa nao muda o registro nem inicia o servico. Respeita a opcao do dispositivo e da sessao.
     $caminho='Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'
-    if((Get-ItemPropertyValue -LiteralPath "HKLM:\$caminho" -Name Value -ErrorAction SilentlyContinue) -ne 'Allow'){return 'Localizacao desativada no dispositivo'}
-    if((Get-Service lfsvc -ErrorAction SilentlyContinue).Status -ne 'Running'){return 'Servico de localizacao inativo'}
     if(!('PrimeYou.Sessao' -as [type])){
         Add-Type -TypeDefinition @'
 using System;
@@ -353,23 +351,25 @@ namespace PrimeYou {
     if(!$shell){return 'Sessao ainda nao disponivel'}
     $sid=(Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid).Sid
     if($sid -notmatch '^S-1-[0-9-]+$'){return 'Usuario nao identificado'}
+    $avisoLido=Join-Path $Pasta "AvisoTI-$sid.txt"
+    if(!(Test-Path -LiteralPath $avisoLido)){
+        $titulo='Time de TI'
+        $aviso='O Time de TI coleta dados de hardware, usuário, rede e desempenho deste equipamento para gestão e segurança corporativa. Os relatórios são enviados ao Backblaze a cada 5 minutos durante a sessão. As coordenadas só são incluídas com autorização prévia. Para autorizar ou revogar, solicite ao Time de TI o arquivo Localizacao.bat. OK confirma apenas a leitura.'
+        $resposta=0
+        $ok=[PrimeYou.Sessao]::WTSSendMessageW([IntPtr]::Zero,$sessao,$titulo,2*$titulo.Length,$aviso,2*$aviso.Length,0x40,45,[ref]$resposta,$true)
+        if(!$ok -or $resposta -ne 1){return 'Aviso pendente'}
+        Salvar-Texto $avisoLido 'Lido'
+    }
+    if((Get-ItemPropertyValue -LiteralPath "HKLM:\$caminho" -Name Value -ErrorAction SilentlyContinue) -ne 'Allow'){return 'Localizacao desativada no dispositivo'}
+    if((Get-Service lfsvc -ErrorAction SilentlyContinue).Status -ne 'Running'){return 'Servico de localizacao inativo'}
     foreach($chave in "Registry::HKEY_USERS\$sid\$caminho","Registry::HKEY_USERS\$sid\$caminho\NonPackaged"){
         if((Get-ItemPropertyValue -LiteralPath $chave -Name Value -ErrorAction SilentlyContinue) -ne 'Allow'){return 'Permissao de localizacao nao concedida pelo usuario'}
     }
-    $decisao=Join-Path $Pasta 'PosicaoSessao.txt'
-    $identificador="$sid-$sessao-$($shell.CreationDate.Ticks)"
-    $valor=Get-Content $decisao -Raw -ErrorAction SilentlyContinue
-    if($valor -eq "$identificador-Nao"){return 'Localizacao nao autorizada nesta sessao'}
-    if($valor -ne "$identificador-Sim"){
-        $titulo='PrimeYou - Monitoramento'
-        $aviso='A TI coleta usuario, enderecos IP e uso do computador a cada 5 minutos. Autoriza incluir as coordenadas deste dispositivo nos relatorios enviados ao Backblaze para a TI durante esta sessao? Voce pode revogar nas configuracoes de localizacao do Windows.'
-        $resposta=0
-        $ok=[PrimeYou.Sessao]::WTSSendMessageW([IntPtr]::Zero,$sessao,$titulo,2*$titulo.Length,$aviso,2*$aviso.Length,0x124,45,[ref]$resposta,$true)
-        if(!$ok -or $resposta -ne 6){
-            Salvar-Texto $decisao "$identificador-Nao"
-            return 'Localizacao nao autorizada nesta sessao'
-        }
-        Salvar-Texto $decisao "$identificador-Sim"
+    $opcao=Get-ItemPropertyValue -LiteralPath "Registry::HKEY_USERS\$sid\Software\TimeTI\Monitoramento" -Name CoordenadasB2 -ErrorAction SilentlyContinue
+    if($opcao -ne 'Sim'){
+        $identificador="$sid-$sessao-$($shell.CreationDate.Ticks)"
+        $anterior=Get-Content -LiteralPath (Join-Path $Pasta 'PosicaoSessao.txt') -Raw -ErrorAction SilentlyContinue
+        if($null -ne $opcao -or $anterior -ne "$identificador-Sim"){return 'Localizacao nao autorizada'}
     }
     return 'Autorizada'
 }

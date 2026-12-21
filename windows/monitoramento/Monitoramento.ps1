@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.2.5'
+$versaoMonitoramento = '1.2.6'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -359,17 +359,25 @@ namespace PrimeYou {
     $sid=(Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid).Sid
     if($sid -notmatch '^S-1-[0-9-]+$'){return 'Usuario nao identificado'}
     $registro="Registry::HKEY_USERS\$sid\Software\TimeTI\Monitoramento"
-    $marcador=Join-Path $Pasta "AvisoInformativo-$sid.txt"
-    if(!(Test-Path -LiteralPath $marcador)){
-        $titulo='Time de TI'
-        $aviso='O Time de TI envia ao Backblaze dados de hardware, usuário, rede e desempenho a cada 5 minutos para gestão e segurança corporativa. As coordenadas só são incluídas com autorização prévia. Você pode bloquear o acesso à localização nas configurações do Windows. OK apenas fecha este aviso.'
-        $resposta=0
-        $ok=[PrimeYou.Sessao]::WTSSendMessageW([IntPtr]::Zero,$sessao,$titulo,2*$titulo.Length,$aviso,2*$aviso.Length,0x40,45,[ref]$resposta,$true)
-        if(!$ok){return 'Aviso pendente'}
-        Salvar-Texto $marcador 'Exibido'
-        if([PrimeYou.Sessao]::WTSGetActiveConsoleSessionId() -ne $sessao){return 'Sessao alterada'}
-    }
     $opcao=Get-ItemPropertyValue -LiteralPath $registro -Name CoordenadasB2 -ErrorAction SilentlyContinue
+    if($opcao -notin 'Sim','Nao'){
+        $pendente=Join-Path $Pasta "AvisoTI-$sid.txt"
+        $idSessao="$sessao-$($shell.CreationDate.Ticks)"
+        if((Get-Content -LiteralPath $pendente -Raw -ErrorAction SilentlyContinue) -eq $idSessao){return 'Autorizacao pendente'}
+        $titulo='Time de TI'
+        $aviso="Deseja permitir que este programa acesse a sua localização?`r`n`r`nSe permitir, o Time de TI receberá suas coordenadas pelo Backblaze a cada 5 minutos nesta sessão e nos próximos logins desta conta. Você pode bloquear o acesso nas configurações de localização do Windows."
+        $resposta=0
+        $ok=[PrimeYou.Sessao]::WTSSendMessageW([IntPtr]::Zero,$sessao,$titulo,2*$titulo.Length,$aviso,2*$aviso.Length,0x124,45,[ref]$resposta,$true)
+        if(!$ok){return 'Aviso pendente'}
+        if($resposta -notin 6,7){
+            Salvar-Texto $pendente $idSessao
+            return 'Autorizacao pendente'
+        }
+        if([PrimeYou.Sessao]::WTSGetActiveConsoleSessionId() -ne $sessao -or !(Test-Path -LiteralPath "Registry::HKEY_USERS\$sid")){return 'Sessao alterada'}
+        $opcao=if($resposta -eq 6){'Sim'}else{'Nao'}
+        if(!(Test-Path -LiteralPath $registro)){New-Item -Path $registro -Force | Out-Null}
+        New-ItemProperty -LiteralPath $registro -Name CoordenadasB2 -PropertyType String -Value $opcao -Force | Out-Null
+    }
     if($opcao -ne 'Sim'){return 'Localizacao nao autorizada'}
     if((Get-ItemPropertyValue -LiteralPath "HKLM:\$caminho" -Name Value -ErrorAction SilentlyContinue) -ne 'Allow'){return 'Localizacao desativada no dispositivo'}
     if((Get-Service lfsvc -ErrorAction SilentlyContinue).Status -ne 'Running'){return 'Servico de localizacao inativo'}

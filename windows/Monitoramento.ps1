@@ -15,7 +15,7 @@ param(
     [string]$Pasta = "$env:LOCALAPPDATA\Monitoramento"
 )
 $ErrorActionPreference = 'Stop'
-$config = Join-Path $Pasta 'Acesso.xml'
+$configLocal = '__CONFIG_DPAPI__'
 if ($Agendado) {
     $log = Join-Path $Pasta 'Relatorio.txt'
     "MONITORAMENTO - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" | Set-Content -LiteralPath $log -Encoding UTF8
@@ -44,14 +44,17 @@ if ($Automatico) {
 }
 $rotina = 'Configuracao'
 try {
-if (!$PSBoundParameters.ContainsKey('BucketId') -and $env:MON_B2_BUCKET_ID) { $BucketId = $env:MON_B2_BUCKET_ID }
-if (!$PSBoundParameters.ContainsKey('KeyId') -and $env:MON_B2_KEY_ID) { $KeyId = $env:MON_B2_KEY_ID }
 $chaveB2 = $null
-if ($env:MON_B2_APPLICATION_KEY) {
-    $chaveB2 = [Security.SecureString]::new()
-    foreach ($caractere in $env:MON_B2_APPLICATION_KEY.ToCharArray()) { $chaveB2.AppendChar($caractere) }
-    $chaveB2.MakeReadOnly()
-    $env:MON_B2_APPLICATION_KEY = $null
+if ($configLocal -notlike '__*') {
+    # Apenas a copia instalada recebe o bloco protegido pelo Windows.
+    $segredo = ConvertTo-SecureString -String $configLocal
+    $acesso = ([pscredential]::new('local',$segredo)).GetNetworkCredential().Password | ConvertFrom-Json
+    if (!$BucketId) { $BucketId = $acesso.Bucket }
+    if (!$KeyId) { $KeyId = $acesso.Key }
+    if (!$Executavel) { $Executavel = $acesso.Exe }
+    $chaveB2 = ConvertTo-SecureString -String $acesso.Secret -AsPlainText -Force
+    $acesso = $null
+    $segredo = $null
 }
 if ($Instalar) {
     if (!$chaveB2 -or !$BucketId -or !$KeyId) { throw 'Complete as credenciais no BAT.' }
@@ -63,21 +66,11 @@ if ($Instalar) {
     $gatilho = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
     $conta = New-ScheduledTaskPrincipal -UserId $id.User.Value -LogonType Interactive -RunLevel Limited
     $opcoes = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 4)
-    # Export-Clixml protege SecureString com DPAPI do usuario atual no Windows.
-    [pscustomobject]@{Bucket=$BucketId;Key=$KeyId;Secret=$chaveB2;Exe=$env:MON_EXECUTAVEL} |
-        Export-Clixml -LiteralPath $config -Force
     Register-ScheduledTask -TaskName $tarefa -Description 'Coleta dados do computador e localizacao permitida e envia o JSON ao Backblaze B2 a cada 5 minutos.' -Action $acao -Trigger $gatilho -Principal $conta -Settings $opcoes -Force | Out-Null
     $registro = Get-ScheduledTask -TaskName $tarefa
     if ($registro.Triggers[0].Repetition.Interval -ne 'PT5M' -or !$registro.Settings.Enabled) { throw 'Verifique a tarefa no Agendador.' }
     Write-Output '[SUCESSO] Tarefa registrada a cada 5 minutos'
     exit 0
-}
-if (!$chaveB2 -and (Test-Path -LiteralPath $config)) {
-    $acesso = Import-Clixml -LiteralPath $config
-    $chaveB2 = $acesso.Secret
-    if (!$BucketId) { $BucketId = $acesso.Bucket }
-    if (!$KeyId) { $KeyId = $acesso.Key }
-    if (!$Executavel) { $Executavel = $acesso.Exe }
 }
 if ($Manual) {
     $Localizacao = $true

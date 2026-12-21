@@ -42,13 +42,13 @@
   },
   "monitoramentoSistema": {
     "product": "monitoramento",
-    "version": "1.2.6",
+    "version": "1.2.7",
     "files": [
       {
         "name": "Monitoramento.ps1",
-        "sha256": "57cac2eb637592bffe4b81c3529f5ea888cf0a878efc78b4e8fb913784ab7e02"
+        "sha256": "dc2b9f57f75afc2a67ba1a435767c867078652ddb063c409dc10bae3c475a52a"
       }
     ],
-    "signature": "df9JlWotG+qMt95fOhpuZ6nEpF0Vaspx0ck6inDfXQXsafAYpqZlYfDCPe057e1Lm9lKsWcrCAf+4oi9eBaeovfVAfhmZThA9GkbPS/5pC4ZB9w1phu/LvcjIK8cyZ/ZMCTO35OQV5bVSyWTEgWMzODKnwwD8P2dCtVWKq2vXCBwP6kgrOwWRWKToGEAAlS+i2DuS0Ro9N1FJgcY5U87ZLwTT67aZr7Jje1OONvqvFP8Rc6mFZXlGqBQKmObFUsWK95bRXdZYlILT2O58lDZi5DtTnnMhjG7HsprZNOitZUM9E8MQANODMjOBIHHNFzMvaeouScylfZ/jBo2i98RimB5euD3CVwxjSpwkbu5IL14SzInO9irRU7hwu/H8KRP8iEqppu5u36ZS0ktSlbv4fF9rnXeStxVpHK1+YFHqzC+dbnOSYGTNZt0VjIoMM7FMApU0djSfEUk9RGQ0WwHg5ZMfecoBJId9ozHbwEq5MhvfQHTzn93NCF9OTKmVrDq"
+    "signature": "TLUgv2xiX0q5kvcBB6GG8Gj8zYfVVeGWq3PJHJGHj9mvCESdDK7cBXsakU3PG289yDtWl5f8H2gWPe3pmxBHdBpdUGrL370748z6tPiqpSxhjA4SeiUDp9H9FSGMBUh+50FYajWrCoAaNqO/jtB/StrmwJD9xfA9uk/X2FUy8W17sXJSA3fUThOFXq2P2tYQ4p/cJ72MbbXNYJVAcclDQ0HbrdIkpIgojrOT/31faOW1qv86THvoaYlgDpwE9+OkMpy5Av02fVwcf57efesPKKzJ6WnrZmA4sR3cCHgz/cxdt8ZosMkp+Xpc67/LpQeBu0p4uwloBgifsKTsRrRP91XFIU0ut7Ja8i00428n8v8V9CU6Hf2xwHTxCRlSkj0VXKFzDNKlnulQujWrOs03G/O96kjmHQhPt/dp5O7Fe8gmVUuK2BF2oMoyOTQyXLwAdC4ta0TOr1zfH4YEcg4WZDovWPtvn9MqvXMGuxF1ysnQVyWGX5+q21XwM0CQkXvk"
   }
 }

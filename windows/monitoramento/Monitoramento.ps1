@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.2.6'
+$versaoMonitoramento = '1.2.7'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -365,7 +365,7 @@ namespace PrimeYou {
         $idSessao="$sessao-$($shell.CreationDate.Ticks)"
         if((Get-Content -LiteralPath $pendente -Raw -ErrorAction SilentlyContinue) -eq $idSessao){return 'Autorizacao pendente'}
         $titulo='Time de TI'
-        $aviso="Deseja permitir que este programa acesse a sua localização?`r`n`r`nSe permitir, o Time de TI receberá suas coordenadas pelo Backblaze a cada 5 minutos nesta sessão e nos próximos logins desta conta. Você pode bloquear o acesso nas configurações de localização do Windows."
+        $aviso='Este aplicativo deseja compartilhar sua localização periodicamente com o time de TI. Permitir?'
         $resposta=0
         $ok=[PrimeYou.Sessao]::WTSSendMessageW([IntPtr]::Zero,$sessao,$titulo,2*$titulo.Length,$aviso,2*$aviso.Length,0x124,45,[ref]$resposta,$true)
         if(!$ok){return 'Aviso pendente'}

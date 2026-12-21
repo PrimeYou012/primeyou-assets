@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.2.3'
+$versaoMonitoramento = '1.2.4'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -118,39 +118,6 @@ function Instalar-Agente {
     Proteger-Pasta $destino
     $arquivo=Join-Path $destino 'Monitoramento.ps1'
     $tarefas=@(New-Tarefas $destino)
-    $controle=Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Localizacao - Time de TI.bat'
-    $comandos=@"
-@echo off
-setlocal
-title Time de TI - Localizacao
-echo Esta escolha vale para sua conta neste computador, inclusive nos proximos logins.
-echo Autorizar permite enviar as coordenadas ao Backblaze do Time de TI a cada
-echo 5 minutos durante a sessao para gestao e seguranca corporativa.
-echo Para revogar, abra este arquivo novamente e escolha R.
-choice /C ARC /M "Autorizar (A), revogar (R) ou cancelar (C)"
-if errorlevel 3 exit /b
-if not errorlevel 1 exit /b
-if errorlevel 2 (set "opcao=Nao") else (set "opcao=Sim")
-reg add "HKCU\Software\TimeTI\Monitoramento" /v CoordenadasB2 /t REG_SZ /d "%opcao%" /f
-if errorlevel 1 goto erro
-echo Autorizacao de localizacao: %opcao%. Efeito na proxima coleta.
-pause
-exit /b 0
-:erro
-echo Falha ao salvar a escolha.
-pause
-exit /b 1
-"@
-    if((Test-Path -LiteralPath $controle) -and [IO.File]::ReadAllText($controle).Trim() -ne $comandos.Trim()){
-        throw 'Ja existe outro arquivo Localizacao - Time de TI.bat na area de trabalho publica.'
-    }
-    if(!(Test-Path -LiteralPath $controle)){
-        $stream=[IO.File]::Open($controle,'CreateNew','Write','None')
-        try{
-            $ascii=[Text.Encoding]::ASCII.GetBytes(($comandos -replace '\r?\n',"`r`n"))
-            $stream.Write($ascii,0,$ascii.Length)
-        }finally{$stream.Dispose()}
-    }
     $conteudo=[IO.File]::ReadAllText($PSCommandPath)
     $marca='__CONFIG_'+'DPAPI__'
     if([regex]::Matches($conteudo,$marca).Count -ne 1){throw 'Modelo invalido.'}
@@ -391,25 +358,31 @@ namespace PrimeYou {
     if(!$shell){return 'Sessao ainda nao disponivel'}
     $sid=(Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid).Sid
     if($sid -notmatch '^S-1-[0-9-]+$'){return 'Usuario nao identificado'}
-    $avisoLido=Join-Path $Pasta "AvisoTI-$sid.txt"
-    if(!(Test-Path -LiteralPath $avisoLido)){
+    $registro="Registry::HKEY_USERS\$sid\Software\TimeTI\Monitoramento"
+    $opcao=Get-ItemPropertyValue -LiteralPath $registro -Name CoordenadasB2 -ErrorAction SilentlyContinue
+    if($opcao -notin 'Sim','Nao'){
+        $pendente=Join-Path $Pasta "AvisoTI-$sid.txt"
+        $idSessao="$sessao-$($shell.CreationDate.Ticks)"
+        if((Get-Content -LiteralPath $pendente -Raw -ErrorAction SilentlyContinue) -eq $idSessao){return 'Autorizacao pendente'}
         $titulo='Time de TI'
-        $aviso='O Time de TI coleta dados de hardware, usuário, rede e desempenho deste equipamento para gestão e segurança corporativa. Os relatórios são enviados ao Backblaze a cada 5 minutos durante a sessão. As coordenadas só são incluídas com autorização prévia. Para autorizar ou revogar, abra Localizacao - Time de TI.bat na área de trabalho. OK confirma apenas a leitura.'
+        $aviso='O Time de TI envia ao Backblaze dados de hardware, usuário, rede e desempenho a cada 5 minutos para gestão e segurança corporativa. Autoriza incluir também as coordenadas deste equipamento durante esta sessão e nos próximos logins desta conta? A escolha fica salva neste computador. Você pode bloquear o acesso à localização nas configurações do Windows.'
         $resposta=0
-        $ok=[PrimeYou.Sessao]::WTSSendMessageW([IntPtr]::Zero,$sessao,$titulo,2*$titulo.Length,$aviso,2*$aviso.Length,0x40,45,[ref]$resposta,$true)
+        $ok=[PrimeYou.Sessao]::WTSSendMessageW([IntPtr]::Zero,$sessao,$titulo,2*$titulo.Length,$aviso,2*$aviso.Length,0x124,45,[ref]$resposta,$true)
         if(!$ok){return 'Aviso pendente'}
-        Salvar-Texto $avisoLido 'Exibido'
+        if($resposta -notin 6,7){
+            Salvar-Texto $pendente $idSessao
+            return 'Autorizacao pendente'
+        }
+        if([PrimeYou.Sessao]::WTSGetActiveConsoleSessionId() -ne $sessao -or !(Test-Path -LiteralPath "Registry::HKEY_USERS\$sid")){return 'Sessao alterada'}
+        $opcao=if($resposta -eq 6){'Sim'}else{'Nao'}
+        if(!(Test-Path -LiteralPath $registro)){New-Item -Path $registro -Force | Out-Null}
+        New-ItemProperty -LiteralPath $registro -Name CoordenadasB2 -PropertyType String -Value $opcao -Force | Out-Null
     }
+    if($opcao -ne 'Sim'){return 'Localizacao nao autorizada'}
     if((Get-ItemPropertyValue -LiteralPath "HKLM:\$caminho" -Name Value -ErrorAction SilentlyContinue) -ne 'Allow'){return 'Localizacao desativada no dispositivo'}
     if((Get-Service lfsvc -ErrorAction SilentlyContinue).Status -ne 'Running'){return 'Servico de localizacao inativo'}
     foreach($chave in "Registry::HKEY_USERS\$sid\$caminho","Registry::HKEY_USERS\$sid\$caminho\NonPackaged"){
         if((Get-ItemPropertyValue -LiteralPath $chave -Name Value -ErrorAction SilentlyContinue) -ne 'Allow'){return 'Permissao de localizacao nao concedida pelo usuario'}
-    }
-    $opcao=Get-ItemPropertyValue -LiteralPath "Registry::HKEY_USERS\$sid\Software\TimeTI\Monitoramento" -Name CoordenadasB2 -ErrorAction SilentlyContinue
-    if($opcao -ne 'Sim'){
-        $identificador="$sid-$sessao-$($shell.CreationDate.Ticks)"
-        $anterior=Get-Content -LiteralPath (Join-Path $Pasta 'PosicaoSessao.txt') -Raw -ErrorAction SilentlyContinue
-        if($null -ne $opcao -or $anterior -ne "$identificador-Sim"){return 'Localizacao nao autorizada'}
     }
     return 'Autorizada'
 }
@@ -462,7 +435,20 @@ function Get-Dinamicos($so,$pc){
     }
 }
 
+function Remover-ControleAntigo {
+    try{
+        $arquivo=Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Localizacao - Time de TI.bat'
+        if(!(Test-Path -LiteralPath $arquivo -PathType Leaf)){return}
+        $item=Get-Item -LiteralPath $arquivo -Force
+        if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt 4096){return}
+        if((Get-FileHash -LiteralPath $arquivo -Algorithm SHA256).Hash -eq '559ABC87A8999311F11E55A8339E5F959200F5BCBD2820B42879CEE1CD361544'){
+            Remove-Item -LiteralPath $arquivo -ErrorAction Stop
+        }
+    }catch{Write-Warning 'Nao foi possivel verificar o controle antigo de localizacao.'}
+}
+
 function Invoke-Coleta {
+    if($Modo -eq 'Sessao'){Remover-ControleAntigo}
     $pc=Get-CimInstance Win32_ComputerSystem
     if($Modo -eq 'Sessao' -and [string]::IsNullOrWhiteSpace($pc.UserName)){
         return '[IGNORADO] Sem usuario conectado ao console. Nenhuma coleta ou envio.'

@@ -16,10 +16,58 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $configLocal = '__CONFIG_DPAPI__'
+$versaoMonitoramento = '1.1.0'
+$chavePublicacao = 'sOjcZeTkJSIL+dOZYHNCYNXp6sh91prLPTt/M/w8Vege6E8fxCUntHUYTvWCTerHNjtuK3tPyqJqKU7i54ViAwrcgA7p6P1xi6oKpO02v9Tpap4HEJWR5qEXOsakRsSBkahgfgNCIbcKa8CpYwTX8VC/3/k7/ARv6jUqrcFJs2NRR6zXAM3ZQcnHJ0Kd/OoIMfZQgscoNP1APO7fv1GCAToi2l5NwRJyU85uerMd5rrodiqYJanKzMjsNo46Yyes+Wd/17D2A/Xh7x+zHr4HXUnfmHL44Vc6l4SgBu65mfRAB1m/kBUoyBMZQYZVbUHmFedAnvwfSrx39oN4W/UxQVORk5KSio+Op/LlD5sKvkgvMRjEIzoFmleLwOZsBudZmvgVL0n5s7AfflvZobmXjpIat8zR2BqVeUaOuIxD1SwS4dX/nFfVj3A4Alqku2ggr3++R3IEBDDLNTTr/cmVsawoDZYXjm9UUVIbwbdZ6Mm8HvuWW50Th/LwbaC/xRlN'
+function Atualizar-Monitoramento {
+    $base = 'https://raw.githubusercontent.com/PrimeYou012/primeyou-assets/main/windows'
+    $ProgressPreference = 'SilentlyContinue'
+    $tmp = Join-Path $Pasta ([IO.Path]::GetRandomFileName())
+    $fase = 'consulta ao GitHub'
+    try {
+        $item = (Invoke-RestMethod -Uri "$base/versions.json" -TimeoutSec 10 -UseBasicParsing).monitoramento
+        $nova = [string]$item.version
+        if ($nova -notmatch '^\d+\.\d+\.\d+$') { throw 'Versao invalida' }
+        if ([version]$nova -le [version]$versaoMonitoramento) {
+            return "[SUCESSO] Monitoramento $versaoMonitoramento - nenhuma versao mais recente"
+        }
+        $fase = 'assinatura da versao'
+        $hash = [string]$item.files[0].sha256
+        if ($hash -cnotmatch '^[a-f0-9]{64}$') { throw 'SHA256 invalido' }
+        $rsa = [Security.Cryptography.RSA]::Create()
+        try {
+            $pub = [Security.Cryptography.RSAParameters]::new()
+            $pub.Modulus = [Convert]::FromBase64String($chavePublicacao)
+            $pub.Exponent = [byte[]](1,0,1)
+            $rsa.ImportParameters($pub)
+            $msg = [Text.Encoding]::UTF8.GetBytes("Monitoramento.ps1|$nova|$hash")
+            if (!$rsa.VerifyData($msg,[Convert]::FromBase64String($item.signature),[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)) { throw 'Assinatura invalida' }
+        } finally { $rsa.Dispose() }
+        $fase = 'download e SHA256'
+        Invoke-WebRequest -Uri "$base/Monitoramento.ps1?v=$nova" -OutFile $tmp -UseBasicParsing -TimeoutSec 20
+        if ((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash -ne $hash) { throw 'Hash invalido' }
+        $fase = 'validacao do PS1'
+        $texto = [IO.File]::ReadAllText($tmp)
+        $marca = '__CONFIG_' + 'DPAPI__'
+        if ([regex]::Matches($texto,$marca).Count -ne 1 -or !$texto.Contains("`$versaoMonitoramento = '$nova'") -or $configLocal -notmatch '^[a-f0-9]+$') { throw 'Modelo invalido' }
+        $texto = $texto.Replace($marca,$configLocal)
+        $erros = $null
+        $null = [Management.Automation.Language.Parser]::ParseInput($texto,[ref]$null,[ref]$erros)
+        if ($erros.Count) { throw 'Sintaxe invalida' }
+        $fase = 'substituicao local'
+        [IO.File]::WriteAllText($tmp,$texto,[Text.Encoding]::UTF8)
+        [IO.File]::Replace($tmp,$PSCommandPath,[System.Management.Automation.Language.NullString]::Value)
+        return "[SUCESSO] Monitoramento atualizado de $versaoMonitoramento para $nova"
+    } catch {
+        return "[AVISO] Falha na etapa de $fase. Mantida a versao $versaoMonitoramento"
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
+    }
+}
 if ($Agendado) {
     $log = Join-Path $Pasta 'Relatorio.txt'
     "MONITORAMENTO - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" | Set-Content -LiteralPath $log -Encoding UTF8
     try {
+        Atualizar-Monitoramento | Add-Content -LiteralPath $log -Encoding UTF8
         & $PSCommandPath -Automatico -Pasta $Pasta | Add-Content -LiteralPath $log -Encoding UTF8
         exit $LASTEXITCODE
     } catch {
@@ -220,6 +268,7 @@ if (!$SemIpPublico) {
 }
 $agora = Get-Date
 $dados = [ordered]@{
+    VersaoMonitoramento=$versaoMonitoramento
     Coleta=$agora.ToString('o')
     Hostname=$pc.Name
     Sistema=$so.Caption

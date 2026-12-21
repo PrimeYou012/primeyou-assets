@@ -28,5 +28,16 @@
     ],
     "product": "papelparede",
     "version": "1.0.0"
+  },
+  "monitoramento": {
+    "product": "monitoramento",
+    "version": "1.1.0",
+    "files": [
+      {
+        "name": "Monitoramento.ps1",
+        "sha256": "99ba67cc7bbe7571fe4ae04cfe52bbee455d214cb5495ca3017ae003d50f05dc"
+      }
+    ],
+    "signature": "M6YpX7qpcEigf45NjyCzwN3UmALH+7YjqeZ4Ff3QsN1c3Bs4EesW5DuuK5/oUz1io4t6pOPWkdJ9V+ikZwxAslb9z8sGuFDVaj6BdULkru/3rXBmz8EC75DRVRXpY1EHeWI11cvIzp+wsKIAjzeifT36XGSflTFI6CveCuK4i327Lj9FZqIKUd7XPm8MtotTM3E6HAwRZxFc3yaSTCb9jM7DJPUCackdO/t4d/XpCtLZaUkeQlaF4fC1VoKKVzFt1XC/DEbCcqhU9xDxd5QVj9M3TpXTd5XdlQonIv5LYJ+B9wD36JG/gj0XR1kv/YXkvAOoJz+r33ElIMWCQm0MTKZqJ0XqXKUeIXuXER9l9gb+8LehAOyfEQftbaDjxBlkIpZj1hlwrn7XfgZP8MA1hZdu+JEc3ux+8IudgUdL8iIIc2mJ1GMomyDgKMkR+W0t8l7VLW6tXQsGIAMv5otACETfysXlO/X9571fcK2n0eVu0NZE69rcBbduaE8gdbJ5"
   }
 }

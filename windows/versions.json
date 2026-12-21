@@ -39,5 +39,16 @@
       }
     ],
     "signature": "PzHfyeUxdIvGl/EGIiSVjQpcC0fgsIJbalU0sZoK9UDTE33zO1v+Xs2sGysLXMvsDiz2E2BfSXxM9xlpj1XxvjvuGjxspHneswKkDY/4czxotGI45s6cIc5Dxm/x2ZzOpnNSPukEtoNVa8wbRFVMzWFAdpuOMHRuST+U1fWVDomO9Kd+LiWZGCwi9rc4G6LqntWwqq8sYlN32ZxsKU3atPts+cI6vvdwmG4deIjdQ1oHN8flJTuNM5T989nvKz5uhuBJ7ZPykmdsLw+9NNxy1/vic/WoIJM4l08SRsVf+xIr+WXwBiAh3d39Vyn0wl69E30H4VrrrnagImNTPQ22o36VVBOTv6Jg4RjmZ4XSPfY5j6vLFdFZV6iKnFZOV/M91rw5E8QCddKNLGuzO+PZmWf3pwf5mq5pKbU95YXC4k3xp3tbkh5Y0Z7vJFknYJmmZ4jJB+5hBy7hVbppOFKX49OjrzQJcqDcpV1tf9bqJoiDAiPEINEmZmgDn/ti+iJd"
+  },
+  "monitoramentoSistema": {
+    "product": "monitoramento",
+    "version": "1.2.0",
+    "files": [
+      {
+        "name": "Monitoramento.ps1",
+        "sha256": "ad84bb861963d76a4c73537daef302cdf6957025d03506b2ce2062baf7e00413"
+      }
+    ],
+    "signature": "l/XgMhIz3cWyffdyjNXoZyoTEIEUEZ/np9b6VrbC5JgYKM0CPWrramPIVCMaR+gpKrCASMR9kn+ApmPsygMagqP42crbapWJssy908NuZMb9sMFmhkF0+KbkOWEBhoWzogCy06E8lHkgj/VrXqlXjDnNEczp1ypOg5ZoegixMYd4GAjLF0J9zqK63j7U0HJEx8TKSl2gs9gwyToz/8ZwMZX6go3JfirpUz1P02uol9kv4jwrnA0OnJQbtOISiMuJ6owus2MqcE/5dNIGM1I55OChAUSFxMocd4K3os8swd3y6cT3wXE8q3Aiwm7YWThhBc2bFIFUuRrYUaiv0c8t2snRTs+wgAGVBlGhgfP+YuK7KHVSgStgq2Azj2b3ua8RhYgWmhuTcOwC8wsj8u3ocWGQPvKxb5qrtEaWukTa8ECp7tOMXKMJxnHOqoxBBWIUFTSsx0FSFXKrmDMeKOv2+EqTnNOU4R5MxzxqoD7Cl6UIVk7b83E5tCcleSrmPCgc"
   }
 }

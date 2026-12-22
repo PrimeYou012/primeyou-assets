@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.3.2'
+$versaoMonitoramento = '1.4.0'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -221,7 +221,7 @@ function Atualizar-Monitoramento {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
     }
 }
-function Send-Relatorio([string]$Caminho,[string]$Nome,[string]$Serie) {
+function Send-Relatorio([string]$Caminho,[string]$Nome,[string]$Serie,[int]$Limite=60) {
     $Serie = $Serie.Trim()
     if ($Serie -match '^(?:[.\s-]*|0+|unknown|none|default string|system serial number|to be filled by o.e.m.?)$') {
         throw 'Numero de serie ausente ou invalido. Arquivo local preservado. Envio cancelado.'
@@ -236,7 +236,7 @@ function Send-Relatorio([string]$Caminho,[string]$Nome,[string]$Serie) {
         "$($cred.UserName):$($cred.GetNetworkCredential().Password)"))
     $etapa = 'autorizacao'
     try {
-        $auth = Invoke-RestMethod -Uri 'https://api.backblazeb2.com/b2api/v4/b2_authorize_account' -Headers @{Authorization="Basic $basic"} -TimeoutSec 30
+        $auth = Invoke-RestMethod -Uri 'https://api.backblazeb2.com/b2api/v4/b2_authorize_account' -Headers @{Authorization="Basic $basic"} -TimeoutSec ([math]::Min(30,$Limite))
         $permitido = [string]$auth.apiInfo.storageApi.allowed.namePrefix
         if (!$objeto.StartsWith($permitido,[StringComparison]::Ordinal)) {
             Write-Warning "A chave exige o prefixo '$permitido'. Pasta configurada: '$prefixo'."
@@ -245,11 +245,11 @@ function Send-Relatorio([string]$Caminho,[string]$Nome,[string]$Serie) {
         }
         $etapa = 'acesso ao bucket'
         $url = "$($auth.apiInfo.storageApi.apiUrl)/b2api/v4/b2_get_upload_url?bucketId=$BucketId"
-        $dest = Invoke-RestMethod -Uri $url -Headers @{Authorization=$auth.authorizationToken} -TimeoutSec 30
+        $dest = Invoke-RestMethod -Uri $url -Headers @{Authorization=$auth.authorizationToken} -TimeoutSec ([math]::Min(30,$Limite))
         $etapa = 'envio'
         $hash = (Get-FileHash -LiteralPath $Caminho -Algorithm SHA1).Hash.ToLowerInvariant()
         $headers = @{Authorization=$dest.authorizationToken; 'X-Bz-File-Name'=$codificado; 'X-Bz-Content-Sha1'=$hash}
-        $res = Invoke-RestMethod -Method Post -Uri $dest.uploadUrl -Headers $headers -InFile $Caminho -ContentType 'application/json' -TimeoutSec 60
+        $res = Invoke-RestMethod -Method Post -Uri $dest.uploadUrl -Headers $headers -InFile $Caminho -ContentType 'application/json' -TimeoutSec $Limite
         if ($res.contentSha1 -ne $hash -or $res.fileName -cne $objeto) { throw 'Resposta inesperada' }
     } catch {
         $status = $_.Exception.Response.StatusCode
@@ -331,13 +331,83 @@ function Get-Dinamicos($so,$pc){
     }
 }
 
+function Testar-AtualizacaoPendente {
+    $marca=Join-Path $Pasta 'Atualizacao.pendente'
+    if($Atualizado -or ($Modo -ne 'Inicializacao' -and !(Test-Path -LiteralPath $marca))){return}
+    $resultado=Atualizar-Monitoramento
+    if($resultado.StartsWith('[SUCESSO]')){
+        if(Test-Path -LiteralPath $marca){Remove-Item -LiteralPath $marca -ErrorAction SilentlyContinue}
+    }else{
+        Salvar-Texto $marca 'Pendente'
+    }
+    return $resultado
+}
+
+function Enviar-Pendencias([string]$Fila,[string]$Atual){
+    $tempo=[Diagnostics.Stopwatch]::StartNew()
+    $itens=Get-ChildItem -LiteralPath $Fila -File -Filter '*.pendente' |
+        Where-Object {$_.BaseName -ne $Atual -and $_.BaseName -match '^(inicializacao|[a-zA-Z0-9_.-]+-\d{8}-\d{9}Z)\.json$'} |
+        Sort-Object @{Expression={$_.BaseName -ne 'inicializacao.json'}},LastWriteTimeUtc,Name | Select-Object -First 5
+    foreach($item in $itens){
+        if($tempo.Elapsed.TotalSeconds -ge 25){break}
+        $nomeAnterior=$item.BaseName
+        $origem=Join-Path $Pasta $nomeAnterior
+        $trava=$null
+        try{
+            if($nomeAnterior -eq 'inicializacao.json'){
+                $trava=[IO.File]::Open((Join-Path $Fila 'inicio.lock'),'OpenOrCreate','ReadWrite','None')
+                if(!(Test-Path -LiteralPath $item.FullName)){continue}
+            }
+            $antigo=Get-Content -LiteralPath $origem -Raw -Encoding UTF8 | ConvertFrom-Json
+            if(!$antigo.NumeroSerie -or !$antigo.Coleta){throw 'JSON invalido'}
+            Send-Relatorio $origem $nomeAnterior $antigo.NumeroSerie 10
+            Remove-Item -LiteralPath $item.FullName
+            "[SUCESSO] Reenvio de $nomeAnterior"
+        }catch{
+            "[AVISO] Reenvio pendente de $nomeAnterior"
+            if($_.Exception.Message -like 'Falha na etapa de *'){$item.LastWriteTimeUtc=[datetime]::UtcNow;break}
+            if($trava -or $nomeAnterior -ne 'inicializacao.json'){$item.LastWriteTimeUtc=[datetime]::UtcNow}
+        }finally{if($trava){$trava.Dispose()}}
+    }
+}
+
+function Publicar-Coleta($dados,[string]$nome){
+    $fila=Join-Path $Pasta 'Pendencias'
+    [void][IO.Directory]::CreateDirectory($fila)
+    $arquivo=Join-Path $Pasta $nome
+    $marca=Join-Path $fila "$nome.pendente"
+    $trava=$null
+    try{
+        if($Modo -eq 'Inicializacao'){
+            $espera=[Diagnostics.Stopwatch]::StartNew()
+            while(!$trava){
+                try{$trava=[IO.File]::Open((Join-Path $fila 'inicio.lock'),'OpenOrCreate','ReadWrite','None')}
+                catch [IO.IOException]{
+                    if($espera.Elapsed.TotalSeconds -gt 35){throw}
+                    Start-Sleep -Milliseconds 500
+                }
+            }
+        }
+        Salvar-Texto $arquivo ($dados|ConvertTo-Json -Depth 6)
+        Salvar-Texto $marca 'Pendente'
+        '[SUCESSO] JSON local'
+        if($Modo -eq 'Sessao'){
+            try{Enviar-Pendencias $fila $nome}
+            catch{'[AVISO] Falha ao processar fila. Mantida para nova tentativa.'}
+        }
+        Send-Relatorio $arquivo $nome $dados.NumeroSerie
+        Remove-Item -LiteralPath $marca
+        '[SUCESSO] Envio e verificacao no Backblaze B2'
+    }finally{if($trava){$trava.Dispose()}}
+}
+
 function Invoke-Coleta {
     $pc=Get-CimInstance Win32_ComputerSystem
     if($Modo -eq 'Sessao' -and [string]::IsNullOrWhiteSpace($pc.UserName)){
         return '[IGNORADO] Sem usuario conectado ao console. Nenhuma coleta ou envio.'
     }
-    if(!$Atualizado -and $Modo -eq 'Inicializacao'){
-        $resultado=Atualizar-Monitoramento
+    $resultado=Testar-AtualizacaoPendente
+    if($resultado){
         Add-Content -LiteralPath $log -Value $resultado -Encoding UTF8
         if($resultado.StartsWith('[SUCESSO] Monitoramento atualizado')){
             & $PSCommandPath -Modo $Modo -Atualizado
@@ -383,11 +453,7 @@ function Invoke-Coleta {
     $agora=Get-Date
     $dados.Coleta=$agora.ToString('o')
     $nome=if($Modo -eq 'Inicializacao'){'inicializacao.json'}else{"$($pc.Name)-$($agora.ToUniversalTime().ToString('yyyyMMdd-HHmmssfff'))Z.json"}
-    $arquivo=Join-Path $Pasta $nome
-    Salvar-Texto $arquivo ($dados|ConvertTo-Json -Depth 6)
-    '[SUCESSO] JSON local'
-    Send-Relatorio $arquivo $nome $dados.NumeroSerie
-    '[SUCESSO] Envio e verificacao no Backblaze B2'
+    Publicar-Coleta $dados $nome
 }
 
 if($Modo -eq 'Verificar'){

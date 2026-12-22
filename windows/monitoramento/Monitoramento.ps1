@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.3.0'
+$versaoMonitoramento = '1.3.1'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -336,7 +336,7 @@ function Invoke-Coleta {
     if($Modo -eq 'Sessao' -and [string]::IsNullOrWhiteSpace($pc.UserName)){
         return '[IGNORADO] Sem usuario conectado ao console. Nenhuma coleta ou envio.'
     }
-    if(!$Atualizado -and $Modo -eq 'Sessao'){
+    if(!$Atualizado -and $Modo -eq 'Inicializacao'){
         $resultado=Atualizar-Monitoramento
         Add-Content -LiteralPath $log -Value $resultado -Encoding UTF8
         if($resultado.StartsWith('[SUCESSO] Monitoramento atualizado')){

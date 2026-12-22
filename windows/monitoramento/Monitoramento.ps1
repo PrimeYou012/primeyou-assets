@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.4.0'
+$versaoMonitoramento = '1.4.1'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -343,8 +343,32 @@ function Testar-AtualizacaoPendente {
     return $resultado
 }
 
+function Limpar-EnvioConfirmado([string]$recibo){
+    $nomeJson=[IO.Path]::GetFileNameWithoutExtension($recibo)
+    if($nomeJson -notmatch '^[^\\/:*?"<>|]+-\d{8}-\d{9}Z\.json$'){return}
+    try{
+        [IO.File]::Delete((Join-Path $Pasta $nomeJson))
+        [IO.File]::Delete($recibo)
+    }catch{
+        "[AVISO] Envio confirmado. Limpeza local pendente de $nomeJson"
+    }
+}
+
+function Finalizar-Envio([string]$marcaEnvio){
+    if([IO.Path]::GetFileName($marcaEnvio) -eq 'inicializacao.json.pendente'){
+        Remove-Item -LiteralPath $marcaEnvio
+        return
+    }
+    $recibo=[IO.Path]::ChangeExtension($marcaEnvio,'enviado')
+    [IO.File]::Move($marcaEnvio,$recibo)
+    Limpar-EnvioConfirmado $recibo
+}
+
 function Enviar-Pendencias([string]$Fila,[string]$Atual){
     $tempo=[Diagnostics.Stopwatch]::StartNew()
+    Get-ChildItem -LiteralPath $Fila -File -Filter '*.json.enviado' | ForEach-Object {
+        if($_.BaseName -ne $Atual){Limpar-EnvioConfirmado $_.FullName}
+    }
     $itens=Get-ChildItem -LiteralPath $Fila -File -Filter '*.pendente' |
         Where-Object {$_.BaseName -ne $Atual -and $_.BaseName -match '^(inicializacao|[a-zA-Z0-9_.-]+-\d{8}-\d{9}Z)\.json$'} |
         Sort-Object @{Expression={$_.BaseName -ne 'inicializacao.json'}},LastWriteTimeUtc,Name | Select-Object -First 5
@@ -361,7 +385,7 @@ function Enviar-Pendencias([string]$Fila,[string]$Atual){
             $antigo=Get-Content -LiteralPath $origem -Raw -Encoding UTF8 | ConvertFrom-Json
             if(!$antigo.NumeroSerie -or !$antigo.Coleta){throw 'JSON invalido'}
             Send-Relatorio $origem $nomeAnterior $antigo.NumeroSerie 10
-            Remove-Item -LiteralPath $item.FullName
+            Finalizar-Envio $item.FullName
             "[SUCESSO] Reenvio de $nomeAnterior"
         }catch{
             "[AVISO] Reenvio pendente de $nomeAnterior"
@@ -396,7 +420,7 @@ function Publicar-Coleta($dados,[string]$nome){
             catch{'[AVISO] Falha ao processar fila. Mantida para nova tentativa.'}
         }
         Send-Relatorio $arquivo $nome $dados.NumeroSerie
-        Remove-Item -LiteralPath $marca
+        Finalizar-Envio $marca
         '[SUCESSO] Envio e verificacao no Backblaze B2'
     }finally{if($trava){$trava.Dispose()}}
 }

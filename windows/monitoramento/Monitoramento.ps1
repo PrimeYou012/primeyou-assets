@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.3.1'
+$versaoMonitoramento = '1.3.2'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -382,7 +382,7 @@ function Invoke-Coleta {
     }
     $agora=Get-Date
     $dados.Coleta=$agora.ToString('o')
-    $nome="$($pc.Name)-$($agora.ToUniversalTime().ToString('yyyyMMdd-HHmmssfff'))Z.json"
+    $nome=if($Modo -eq 'Inicializacao'){'inicializacao.json'}else{"$($pc.Name)-$($agora.ToUniversalTime().ToString('yyyyMMdd-HHmmssfff'))Z.json"}
     $arquivo=Join-Path $Pasta $nome
     Salvar-Texto $arquivo ($dados|ConvertTo-Json -Depth 6)
     '[SUCESSO] JSON local'

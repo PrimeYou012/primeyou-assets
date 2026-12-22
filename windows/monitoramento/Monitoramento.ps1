@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.4.1'
+$versaoMonitoramento = '1.4.2'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -67,8 +67,27 @@ function Proteger-Pasta([string]$dir){
         if(!$p.PSIsContainer -or ($p.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Destino invalido'}
         $atual=Get-Acl -LiteralPath $dir
         if(!$atual.AreAccessRulesProtected -or $atual.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin 'S-1-5-18','S-1-5-32-544',(Get-Identidade).User.Value){throw 'Verifique o proprietario e as permissoes da pasta de instalacao.'}
-        foreach($regra in $atual.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
-            if($regra.IdentityReference.Value -notin 'S-1-5-18','S-1-5-32-544'){throw 'Pasta com acesso de terceiros.'}
+        $secao=[Security.AccessControl.AccessControlSections]::Access
+        $esperada=$acl.GetSecurityDescriptorSddlForm($secao)
+        # O Windows pode acrescentar a marca AI sem mudar as regras de acesso.
+        $regras=$esperada.Substring($esperada.IndexOf('('))
+        if(!($atual.GetSecurityDescriptorSddlForm($secao).EndsWith($regras)) -or $atual.Access.Count -ne 2){
+            # Nao propagar permissoes por links ou juncoes.
+            $pastas=New-Object 'System.Collections.Generic.Stack[string]'
+            $pastas.Push($dir)
+            while($pastas.Count){
+                foreach($filho in (Get-ChildItem -LiteralPath ($pastas.Pop()) -Force -ErrorAction Stop)){
+                    if($filho.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Instalacao bloqueada. Link ou juncao na pasta de destino.'}
+                    if($filho.PSIsContainer){$pastas.Push($filho.FullName)}
+                }
+            }
+            $atual.SetSecurityDescriptorSddlForm($esperada,$secao)
+            [IO.Directory]::SetAccessControl($dir,$atual)
+            $confirmada=Get-Acl -LiteralPath $dir -ErrorAction Stop
+            if(!$confirmada.AreAccessRulesProtected -or ($confirmada.Access.Count -ne 2) -or !($confirmada.GetSecurityDescriptorSddlForm($secao).EndsWith($regras))){
+                throw 'Falha ao validar permissoes da pasta de instalacao.'
+            }
+            Write-Host '[SUCESSO] Permissoes da pasta corrigidas para SYSTEM e Administradores.'
         }
     }
 }

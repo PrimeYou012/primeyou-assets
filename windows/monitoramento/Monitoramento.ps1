@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.2.7'
+$versaoMonitoramento = '1.3.0'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -46,7 +46,7 @@ function New-Tarefas {
             $descricao='PrimeYou: hardware, Windows e capacidade dos discos na inicializacao. Envio ao B2.'
         }else{
             $gatilho=$login
-            $descricao='PrimeYou: usuario, CPU, RAM, disco do Windows, IPs e localizacao autorizada. Envio ao B2 a cada 5 minutos com usuario conectado.'
+            $descricao='PrimeYou: usuario, CPU, RAM, disco do Windows e IPs. Envio ao B2 a cada 5 minutos com usuario conectado.'
         }
         $task=New-ScheduledTask -Action $acao -Principal $conta -Trigger $gatilho -Settings $opcoes -Description $descricao
         [pscustomobject]@{Nome="PrimeYou-Monitoramento-$tipo";Tarefa=$task}
@@ -168,10 +168,7 @@ function Instalar-Agente {
     Write-Host "[SUCESSO] Arquivos instalados em $destino"
     Testar-Tarefa 'Inicializacao' $destino
     if((Get-CimInstance Win32_ComputerSystem).UserName){
-        $teste=Join-Path $destino 'TesteInstalacao.txt'
-        Salvar-Texto $teste ([string]$PID)
-        try{Testar-Tarefa 'Sessao' $destino}
-        finally{Remove-Item -LiteralPath $teste -ErrorAction SilentlyContinue}
+        Testar-Tarefa 'Sessao' $destino
     }else{
         Write-Host '[AVISO] Sem usuario no console. A tarefa de sessao sera executada no proximo login.'
     }
@@ -223,33 +220,6 @@ function Atualizar-Monitoramento {
     } finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
     }
-}
-function Get-Coordenadas {
-    $dados = [ordered]@{Estado='Nao consultada'; Latitude=$null; Longitude=$null; PrecisaoMetros=$null; Data=$null}
-
-    $sensor = $null
-    try {
-        Add-Type -AssemblyName System.Device
-        $sensor = New-Object System.Device.Location.GeoCoordinateWatcher
-        $null = $sensor.TryStart($true,[timespan]::FromSeconds(12))
-        $espera = [Diagnostics.Stopwatch]::StartNew()
-        while ($sensor.Status -in 'NoData','Initializing' -and $sensor.Permission -ne 'Denied' -and $espera.Elapsed.TotalSeconds -lt 15) {
-            Start-Sleep -Milliseconds 500
-        }
-        $pos = $sensor.Position
-        $dados.Estado = "$($sensor.Status) / $($sensor.Permission)"
-        if ($sensor.Permission -eq 'Granted' -and !$pos.Location.IsUnknown) {
-            $dados.Latitude = $pos.Location.Latitude
-            $dados.Longitude = $pos.Location.Longitude
-            $dados.Data = $pos.Timestamp.ToString('o')
-            if (![double]::IsNaN($pos.Location.HorizontalAccuracy)) {
-                $dados.PrecisaoMetros = $pos.Location.HorizontalAccuracy
-            }
-        }
-    } catch { $dados.Estado='Sensor indisponivel. Use Windows PowerShell 5.1.' }
-    finally { if ($sensor) { $sensor.Dispose() } }
-
-    return $dados
 }
 function Send-Relatorio([string]$Caminho,[string]$Nome,[string]$Serie) {
     $Serie = $Serie.Trim()
@@ -331,78 +301,6 @@ function Get-DiscoSistema([string]$unidade){
     }
 }
 
-function Get-PermissaoPosicao {
-    $teste=Join-Path $Pasta 'TesteInstalacao.txt'
-    if((Test-Path -LiteralPath $teste) -and (Get-Item -LiteralPath $teste).LastWriteTime -gt (Get-Date).AddMinutes(-5)){
-        return 'Teste de instalacao sem localizacao'
-    }
-    # A tarefa nao muda o registro nem inicia o servico. Respeita a opcao do dispositivo e da sessao.
-    $caminho='Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'
-    if(!('PrimeYou.Sessao' -as [type])){
-        Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-namespace PrimeYou {
-    public static class Sessao {
-        [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
-        [DllImport("wtsapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
-        public static extern bool WTSSendMessageW(IntPtr server, uint sessionId, string title, int titleLength,
-            string message, int messageLength, int style, int timeout, out int response, bool wait);
-    }
-}
-'@
-    }
-    $sessao=[PrimeYou.Sessao]::WTSGetActiveConsoleSessionId()
-    if($sessao -eq [uint32]::MaxValue){return 'Sem console ativo'}
-    $shell=Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$sessao" | Sort-Object CreationDate | Select-Object -First 1
-    if(!$shell){return 'Sessao ainda nao disponivel'}
-    $sid=(Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid).Sid
-    if($sid -notmatch '^S-1-[0-9-]+$'){return 'Usuario nao identificado'}
-    $registro="Registry::HKEY_USERS\$sid\Software\TimeTI\Monitoramento"
-    $opcao=Get-ItemPropertyValue -LiteralPath $registro -Name CoordenadasB2 -ErrorAction SilentlyContinue
-    if($opcao -notin 'Sim','Nao'){
-        $pendente=Join-Path $Pasta "AvisoTI-$sid.txt"
-        $idSessao="$sessao-$($shell.CreationDate.Ticks)"
-        if((Get-Content -LiteralPath $pendente -Raw -ErrorAction SilentlyContinue) -eq $idSessao){return 'Autorizacao pendente'}
-        $titulo='Time de TI'
-        $aviso='Este aplicativo deseja compartilhar sua localização periodicamente com o time de TI. Permitir?'
-        $resposta=0
-        $ok=[PrimeYou.Sessao]::WTSSendMessageW([IntPtr]::Zero,$sessao,$titulo,2*$titulo.Length,$aviso,2*$aviso.Length,0x124,45,[ref]$resposta,$true)
-        if(!$ok){return 'Aviso pendente'}
-        if($resposta -notin 6,7){
-            Salvar-Texto $pendente $idSessao
-            return 'Autorizacao pendente'
-        }
-        if([PrimeYou.Sessao]::WTSGetActiveConsoleSessionId() -ne $sessao -or !(Test-Path -LiteralPath "Registry::HKEY_USERS\$sid")){return 'Sessao alterada'}
-        $opcao=if($resposta -eq 6){'Sim'}else{'Nao'}
-        if(!(Test-Path -LiteralPath $registro)){New-Item -Path $registro -Force | Out-Null}
-        New-ItemProperty -LiteralPath $registro -Name CoordenadasB2 -PropertyType String -Value $opcao -Force | Out-Null
-    }
-    if($opcao -ne 'Sim'){return 'Localizacao nao autorizada'}
-    if((Get-ItemPropertyValue -LiteralPath "HKLM:\$caminho" -Name Value -ErrorAction SilentlyContinue) -ne 'Allow'){return 'Localizacao desativada no dispositivo'}
-    if((Get-Service lfsvc -ErrorAction SilentlyContinue).Status -ne 'Running'){return 'Servico de localizacao inativo'}
-    foreach($chave in "Registry::HKEY_USERS\$sid\$caminho","Registry::HKEY_USERS\$sid\$caminho\NonPackaged"){
-        if((Get-ItemPropertyValue -LiteralPath $chave -Name Value -ErrorAction SilentlyContinue) -ne 'Allow'){return 'Permissao de localizacao nao concedida pelo usuario'}
-    }
-    return 'Autorizada'
-}
-
-function Get-PosicaoSessao {
-    $geo=[ordered]@{Estado='Indisponivel';Latitude=$null;Longitude=$null;PrecisaoMetros=$null;Data=$null;Servico='Indisponivel'}
-    try{
-        $geo.Servico=[string](Get-Service lfsvc).Status
-        $geo.Estado=Get-PermissaoPosicao
-        if($geo.Estado -eq 'Autorizada'){
-            $pos=Get-Coordenadas
-            $pos['Servico']=$geo.Servico
-            if($pos.Data -and [DateTimeOffset]::Parse($pos.Data) -lt [DateTimeOffset]::Now.AddMinutes(-5)){
-                $geo.Estado='Sem posicao recente'
-            }else{return $pos}
-        }
-    }catch{$geo.Estado='Localizacao indisponivel nesta sessao'}
-    return $geo
-}
-
 function Get-Dinamicos($so,$pc){
     $cpu=$null
     try{
@@ -420,7 +318,6 @@ function Get-Dinamicos($so,$pc){
     try{$publico=([ipaddress](Invoke-RestMethod -Uri 'https://api.ipify.org?format=json' -TimeoutSec 8).ip).ToString()}catch{}
     $livre=$so.FreePhysicalMemory*1KB
     $total=$pc.TotalPhysicalMemory
-    $geo=Get-PosicaoSessao
     [ordered]@{
         UsuarioConsole=$pc.UserName
         CpuUsoPercentual=$cpu
@@ -430,25 +327,11 @@ function Get-Dinamicos($so,$pc){
         Discos=$discos
         IpPublico=$publico
         IPsLocais=$ips
-        Localizacao=$geo
         TempoLigadoSegundos=[math]::Floor(((Get-Date)-$so.LastBootUpTime).TotalSeconds)
     }
 }
 
-function Remover-ControleAntigo {
-    try{
-        $arquivo=Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Localizacao - Time de TI.bat'
-        if(!(Test-Path -LiteralPath $arquivo -PathType Leaf)){return}
-        $item=Get-Item -LiteralPath $arquivo -Force
-        if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt 4096){return}
-        if((Get-FileHash -LiteralPath $arquivo -Algorithm SHA256).Hash -eq '559ABC87A8999311F11E55A8339E5F959200F5BCBD2820B42879CEE1CD361544'){
-            Remove-Item -LiteralPath $arquivo -ErrorAction Stop
-        }
-    }catch{Write-Warning 'Nao foi possivel verificar o controle antigo de localizacao.'}
-}
-
 function Invoke-Coleta {
-    if($Modo -eq 'Sessao'){Remover-ControleAntigo}
     $pc=Get-CimInstance Win32_ComputerSystem
     if($Modo -eq 'Sessao' -and [string]::IsNullOrWhiteSpace($pc.UserName)){
         return '[IGNORADO] Sem usuario conectado ao console. Nenhuma coleta ou envio.'
@@ -496,8 +379,6 @@ function Invoke-Coleta {
             if($null -ne $dados[$campo] -and @($dados[$campo]).Count){"[SUCESSO] $campo"}
             else{"[FALHA] $campo";$script:parcial=$true}
         }
-        if($null -ne $dados.Localizacao.Latitude){"[SUCESSO] Coordenadas"}
-        else{"[AVISO] Coordenadas - $($dados.Localizacao.Estado)"}
     }
     $agora=Get-Date
     $dados.Coleta=$agora.ToString('o')

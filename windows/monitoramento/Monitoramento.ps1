@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.4.2'
+$versaoMonitoramento = '1.4.3'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -240,9 +240,29 @@ function Atualizar-Monitoramento {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
     }
 }
+function Testar-Serie([string]$valor){
+    return $valor.Trim() -notmatch '^(?:[.\s-]*|0+|unknown|none|default string|system serial number|to be filled by o\.e\.m\.?|n/?a|not specified)$'
+}
+
+function Get-IdentificadorMaquina([string]$serie){
+    if(Testar-Serie $serie){return $serie.Trim()}
+    $idLocal=Join-Path $Pasta 'IdentificadorMaquina.txt'
+    if(!(Test-Path -LiteralPath $idLocal)){
+        $tmp=Join-Path $Pasta ([IO.Path]::GetRandomFileName())
+        try{
+            [IO.File]::WriteAllText($tmp,('ID-'+[guid]::NewGuid().ToString('N')))
+            try{[IO.File]::Move($tmp,$idLocal)}
+            catch [IO.IOException]{if(![IO.File]::Exists($idLocal)){throw}}
+        }finally{[IO.File]::Delete($tmp)}
+    }
+    $id=[IO.File]::ReadAllText($idLocal).Trim()
+    if($id -notmatch '^ID-[a-f0-9]{32}$'){throw 'Identificador local invalido. Verifique IdentificadorMaquina.txt.'}
+    return $id
+}
+
 function Send-Relatorio([string]$Caminho,[string]$Nome,[string]$Serie,[int]$Limite=60) {
     $Serie = $Serie.Trim()
-    if ($Serie -match '^(?:[.\s-]*|0+|unknown|none|default string|system serial number|to be filled by o.e.m.?)$') {
+    if (!(Testar-Serie $Serie)) {
         throw 'Numero de serie ausente ou invalido. Arquivo local preservado. Envio cancelado.'
     }
     $pastaSerie = $Serie -replace '[/\\\x00-\x1f\x7f]', '_'
@@ -294,7 +314,7 @@ function Get-Fixos($so,$pc){
         Hostname=$pc.Name
         NumeroSerie=([string](Get-CimInstance Win32_BIOS).SerialNumber).Trim()
         Sistema=$so.Caption
-        Versao=$win.DisplayVersion
+        Versao=if($win.DisplayVersion){$win.DisplayVersion}else{$win.ReleaseId}
         Build="$($so.Version).$($win.UBR)"
         InstalacaoSO=$so.InstallDate.ToString('o')
         UltimaInicializacao=$so.LastBootUpTime.ToString('o')
@@ -383,7 +403,7 @@ function Finalizar-Envio([string]$marcaEnvio){
     Limpar-EnvioConfirmado $recibo
 }
 
-function Enviar-Pendencias([string]$Fila,[string]$Atual){
+function Enviar-Pendencias([string]$Fila,[string]$Atual,[string]$idAtual,[string]$hostAtual){
     $tempo=[Diagnostics.Stopwatch]::StartNew()
     Get-ChildItem -LiteralPath $Fila -File -Filter '*.json.enviado' | ForEach-Object {
         if($_.BaseName -ne $Atual){Limpar-EnvioConfirmado $_.FullName}
@@ -402,8 +422,13 @@ function Enviar-Pendencias([string]$Fila,[string]$Atual){
                 if(!(Test-Path -LiteralPath $item.FullName)){continue}
             }
             $antigo=Get-Content -LiteralPath $origem -Raw -Encoding UTF8 | ConvertFrom-Json
-            if(!$antigo.NumeroSerie -or !$antigo.Coleta){throw 'JSON invalido'}
-            Send-Relatorio $origem $nomeAnterior $antigo.NumeroSerie 10
+            if(!$antigo.Coleta){throw 'JSON invalido'}
+            $destinoAnterior=$antigo.NumeroSerie
+            if(!(Testar-Serie $destinoAnterior)){
+                if(!$hostAtual -or $antigo.Hostname -ne $hostAtual){throw 'Maquina pendente divergente'}
+                $destinoAnterior=$idAtual
+            }
+            Send-Relatorio $origem $nomeAnterior $destinoAnterior 10
             Finalizar-Envio $item.FullName
             "[SUCESSO] Reenvio de $nomeAnterior"
         }catch{
@@ -431,14 +456,19 @@ function Publicar-Coleta($dados,[string]$nome){
                 }
             }
         }
+        $idAtual=Get-IdentificadorMaquina $dados.NumeroSerie
+        if(!(Testar-Serie $dados.NumeroSerie)){
+            $dados.IdentificadorMaquina=$idAtual
+            '[AVISO] Serie da BIOS indisponivel. Usando identificador local persistente.'
+        }
         Salvar-Texto $arquivo ($dados|ConvertTo-Json -Depth 6)
         Salvar-Texto $marca 'Pendente'
         '[SUCESSO] JSON local'
         if($Modo -eq 'Sessao'){
-            try{Enviar-Pendencias $fila $nome}
+            try{Enviar-Pendencias $fila $nome $idAtual $dados.Hostname}
             catch{'[AVISO] Falha ao processar fila. Mantida para nova tentativa.'}
         }
-        Send-Relatorio $arquivo $nome $dados.NumeroSerie
+        Send-Relatorio $arquivo $nome $idAtual
         Finalizar-Envio $marca
         '[SUCESSO] Envio e verificacao no Backblaze B2'
     }finally{if($trava){$trava.Dispose()}}

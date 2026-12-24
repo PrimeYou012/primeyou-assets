@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.4.3'
+$versaoMonitoramento = '1.5.0'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -298,6 +298,72 @@ function Send-Relatorio([string]$Caminho,[string]$Nome,[string]$Serie,[int]$Limi
 }
 
 
+function Get-DiscosFisicos {
+    try{
+        $lista=@(Get-PhysicalDisk -ErrorAction Stop)
+        foreach($d in $lista){
+            $tipo=[string]$d.MediaType
+            $interface=[string]$d.BusType
+            if($tipo -notin 'SSD','HDD','SCM'){$tipo='Indisponivel'}
+            if(!$interface -or $interface -eq 'Unknown'){$interface='Indisponivel'}
+            $saude=switch([string]$d.HealthStatus){
+                'Healthy' {'Saudavel'}
+                'Warning' {'Alerta'}
+                'Unhealthy' {'Nao saudavel'}
+                default {'Indisponivel'}
+            }
+            [ordered]@{Id=[string]$d.DeviceId;Modelo=$d.FriendlyName;Tipo=$tipo;Interface=$interface;Saude=$saude}
+        }
+    }catch{return}
+}
+
+function Get-SaudeBaterias {
+    $fontes=@()
+    $estado='Indisponivel'
+    try{
+        $base=@(Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -OperationTimeoutSec 8 -ErrorAction Stop)
+        $atuais=@(Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -OperationTimeoutSec 8 -ErrorAction Stop)
+        foreach($b in $base){
+            $par=$atuais | Where-Object {$_.InstanceName -eq $b.InstanceName} | Select-Object -First 1
+            $fontes+=@{Original=$b.DesignedCapacity;Atual=$par.FullChargedCapacity}
+        }
+    }catch{}
+    if(!$fontes.Count -or ($fontes.Count -eq 1 -and (!$fontes[0].Original -or !$fontes[0].Atual))){
+        try{
+            $alternativa=@(Get-CimInstance -ClassName Win32_Battery -OperationTimeoutSec 8 -ErrorAction Stop)
+            if(!$alternativa.Count -and !$fontes.Count){$estado='Sem bateria detectada'}
+            if($alternativa.Count){
+                $fontes=@(foreach($b in $alternativa){@{Original=$b.DesignCapacity;Atual=$b.FullChargeCapacity}})
+            }
+        }catch{}
+    }
+    # Alguns drivers retornam apenas a capacidade atual via WMI.
+    if($estado -ne 'Sem bateria detectada' -and (!$fontes.Count -or @($fontes | Where-Object {!$_.Original -or !$_.Atual -or $_.Original -eq [uint32]::MaxValue -or $_.Atual -eq [uint32]::MaxValue}).Count)){
+        $rel=Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+        try{
+            & "$env:SystemRoot\System32\powercfg.exe" /batteryreport /xml /output $rel 2>$null | Out-Null
+            if($LASTEXITCODE -eq 0 -and [IO.File]::Exists($rel)){
+                $xml=[xml][IO.File]::ReadAllText($rel)
+                $alternativa=@(foreach($bat in $xml.SelectNodes("//*[local-name()='Batteries']/*[local-name()='Battery']")){
+                    $original=$bat.SelectSingleNode("*[local-name()='DesignCapacity']")
+                    $atual=$bat.SelectSingleNode("*[local-name()='FullChargeCapacity']")
+                    @{Original=[double]$original.InnerText;Atual=[double]$atual.InnerText}
+                })
+                if($alternativa.Count -and $alternativa.Count -ge $fontes.Count){$fontes=$alternativa}
+            }
+        }catch{}finally{Remove-Item -LiteralPath $rel -Force -ErrorAction SilentlyContinue}
+    }
+    $itens=@(foreach($f in $fontes){
+        $pct=$null
+        if($f.Original -gt 0 -and $f.Atual -gt 0 -and $f.Original -lt [uint32]::MaxValue -and $f.Atual -lt [uint32]::MaxValue){
+            $pct=[math]::Round(100.0*$f.Atual/$f.Original,1)
+        }
+        [ordered]@{SaudePercentual=$pct}
+    })
+    if($itens.Count){$estado='Detectada'}
+    [ordered]@{Estado=$estado;Baterias=$itens}
+}
+
 function Get-Fixos($so,$pc){
     $win=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     $capacidades=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Where-Object Size | ForEach-Object {
@@ -522,6 +588,12 @@ function Invoke-Coleta {
             if($null -ne $dados[$campo] -and @($dados[$campo]).Count){"[SUCESSO] $campo"}
             else{"[FALHA] $campo";$script:parcial=$true}
         }
+    }
+    if($Modo -eq 'Inicializacao'){
+        $dados.DiscosFisicos=@(Get-DiscosFisicos)
+        if(!$dados.DiscosFisicos.Count){'[AVISO] Discos fisicos indisponiveis'}
+        $dados.Bateria=Get-SaudeBaterias
+        if($dados.Bateria.Estado -eq 'Indisponivel'){'[AVISO] Dados de bateria indisponiveis'}
     }
     $agora=Get-Date
     $dados.Coleta=$agora.ToString('o')

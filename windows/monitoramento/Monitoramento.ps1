@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.5.2'
+$versaoMonitoramento = '1.6.0'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -387,6 +387,113 @@ function Get-SaudeBaterias {
     [ordered]@{Estado=$estado;Baterias=$itens}
 }
 
+function Get-AdaptadoresVideo {
+    # DXGI fornece VRAM de 64 bits e o identificador dos contadores desta inicializacao.
+    try{
+        if(!('Monitoramento.Video' -as [type])){
+            Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+namespace Monitoramento {
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    public struct Desc {
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] public string Name;
+        public uint Vendor, Device, Subsystem, Revision;
+        public UIntPtr Dedicated, SystemMemory, Shared;
+        public uint Low, High, Flags;
+    }
+    [ComImport, Guid("770aae78-f26f-4dba-a829-253c83d1b387"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface Factory {
+        void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+        void EnumAdapters(); void MakeWindowAssociation(); void GetWindowAssociation();
+        void CreateSwapChain(); void CreateSoftwareAdapter();
+        [PreserveSig] int EnumAdapters1(uint index, out Adapter adapter);
+    }
+    [ComImport, Guid("29038f61-3839-4626-91fd-086879011a05"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface Adapter {
+        void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+        void EnumOutputs(); void GetDesc(); void CheckInterfaceSupport();
+        [PreserveSig] int GetDesc1(out Desc desc);
+    }
+    public static class Video {
+        [DllImport("dxgi.dll",ExactSpelling=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int CreateDXGIFactory1(ref Guid iid, out Factory factory);
+        public static Desc[] List() {
+            Guid iid=typeof(Factory).GUID;
+            Factory f;
+            Marshal.ThrowExceptionForHR(CreateDXGIFactory1(ref iid,out f));
+            var result=new List<Desc>();
+            try {
+                Adapter a;
+                for(uint i=0; f.EnumAdapters1(i,out a)==0; i++){
+                    try {
+                        Desc d;
+                        if(a.GetDesc1(out d)==0 && (d.Flags & 2)==0) result.Add(d);
+                    } finally {Marshal.ReleaseComObject(a);}
+                }
+            } finally {Marshal.ReleaseComObject(f);}
+            return result.ToArray();
+        }
+    }
+}
+'@
+        }
+        $placas=@([Monitoramento.Video]::List())
+    }catch{$placas=@()}
+    try{$drivers=@(Get-CimInstance Win32_VideoController -OperationTimeoutSec 10 -ErrorAction Stop)}catch{$drivers=@()}
+    foreach($g in $placas){
+        $pci='PCI\VEN_{0:X4}&DEV_{1:X4}' -f $g.Vendor,$g.Device
+        $pares=@($drivers | Where-Object {$_.PNPDeviceID -like "$pci&*"})
+        $versoes=@($pares | Select-Object -ExpandProperty DriverVersion -Unique)
+        $bytesVideo=$g.Dedicated.ToUInt64()
+        if($pares.Count -eq 1){
+            try{
+                $chave=Get-ItemPropertyValue -LiteralPath ("HKLM:\SYSTEM\CurrentControlSet\Enum\"+$pares[0].PNPDeviceID) -Name Driver -ErrorAction Stop
+                if($chave -match '^\{4d36e968-e325-11ce-bfc1-08002be10318\}\\\d{4}$'){
+                    $cap=Get-ItemPropertyValue -LiteralPath ("HKLM:\SYSTEM\CurrentControlSet\Control\Class\"+$chave) -Name 'HardwareInformation.qwMemorySize' -ErrorAction Stop
+                    if($cap -is [long] -and $cap -gt 0){$bytesVideo=$cap}
+                }
+            }catch{}
+        }
+        [ordered]@{
+            Id='0x{0:X8}_0x{1:X8}' -f $g.High,$g.Low
+            Modelo=$g.Name
+            VramDedicadaGiB=[math]::Round($bytesVideo/1GB,3)
+            VersaoDriver=if($versoes.Count -eq 1){$versoes[0]}else{$null}
+        }
+    }
+    if(!$placas.Count){
+        foreach($d in $drivers){
+            [ordered]@{Id=$null;Modelo=$d.Name;VramDedicadaGiB=$null;VersaoDriver=$d.DriverVersion}
+        }
+    }
+}
+
+function Get-UsoVideo($placas){
+    $motores=@{}
+    $picos=@{}
+    if(@($placas | Where-Object {$_.Id}).Count){
+        try{
+            $amostras=Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -OperationTimeoutSec 10 -ErrorAction Stop
+            foreach($a in $amostras){
+                if($null -eq $a.UtilizationPercentage -or $a.Name -notmatch '_luid_(0x[0-9a-f]+_0x[0-9a-f]+)_(phys_\d+_eng_\d+)_'){continue}
+                $id=$Matches[1]
+                $motor=$id+'_'+$Matches[2]
+                $motores[$motor]+=[double]$a.UtilizationPercentage
+                # Soma por mecanismo e usa o mais ocupado para representar a GPU.
+                $picos[$id]=[math]::Max([double]$picos[$id],[double]$motores[$motor])
+            }
+        }catch{$picos=@{}}
+    }
+    foreach($g in $placas){
+        $uso=$null
+        if($g.Id -and $picos.ContainsKey($g.Id)){$uso=[math]::Min(100.0,$picos[$g.Id])}
+        [ordered]@{Id=$g.Id;Modelo=$g.Modelo;UsoPercentual=$uso}
+    }
+}
+
 function Get-Fixos($so,$pc){
     $win=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     $capacidades=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Where-Object Size | ForEach-Object {
@@ -409,6 +516,7 @@ function Get-Fixos($so,$pc){
         UltimaInicializacao=$so.LastBootUpTime.ToString('o')
         Fabricante=$pc.Manufacturer
         Modelo=$pc.Model
+        GPUs=@(Get-AdaptadoresVideo)
         Processadores=@((Get-CimInstance Win32_Processor).Name)
         MemoriaTotalGiB=[math]::Round($pc.TotalPhysicalMemory/1GB,2)
         Executavel=$exe
@@ -623,7 +731,7 @@ function Invoke-Coleta {
     if($Modo -eq 'Sessao' -and (Test-Path $cache)){
         try{$fixos=Get-Content $cache -Raw -Encoding UTF8|ConvertFrom-Json}catch{}
     }
-    if(!$fixos -or $fixos.Hostname -ne $pc.Name -or [datetime]$fixos.UltimaInicializacao -ne $so.LastBootUpTime){
+    if(!$fixos -or $null -eq $fixos.GPUs -or $fixos.Hostname -ne $pc.Name -or [datetime]$fixos.UltimaInicializacao -ne $so.LastBootUpTime){
         $fixos=Get-Fixos $so $pc
         Salvar-Texto $cache ($fixos|ConvertTo-Json -Depth 6)
         '[SUCESSO] Dados fixos atualizados'
@@ -636,6 +744,7 @@ function Invoke-Coleta {
     }
     if($Modo -eq 'Sessao'){
         $variaveis=Get-Dinamicos $so $pc
+        $variaveis.UsoGPUs=@(Get-UsoVideo $fixos.GPUs)
         if((Get-CimInstance Win32_ComputerSystem).UserName -ne $pc.UserName){
             return '[IGNORADO] Sessao alterada durante a coleta.'
         }

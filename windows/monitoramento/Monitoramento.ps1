@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.5.1'
+$versaoMonitoramento = '1.5.2'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -297,6 +297,29 @@ function Send-Relatorio([string]$Caminho,[string]$Nome,[string]$Serie,[int]$Limi
     }
 }
 
+
+function Get-ModulosMemoria {
+    $tipos=@{
+        17='SDRAM';18='SGRAM';19='RDRAM';20='DDR';21='DDR2';22='DDR2 FB-DIMM'
+        24='DDR3';25='FBD2';26='DDR4';27='LPDDR';28='LPDDR2';29='LPDDR3'
+        30='LPDDR4';32='HBM';33='HBM2';34='DDR5';35='LPDDR5';36='HBM3'
+    }
+    try{
+        $modulos=@(Get-CimInstance -ClassName Win32_PhysicalMemory -Property DeviceLocator,SMBIOSMemoryType,MemoryType,Speed,ConfiguredClockSpeed -OperationTimeoutSec 10 -ErrorAction Stop)
+    }catch{return}
+    foreach($m in $modulos){
+        $codigo=[int]$m.SMBIOSMemoryType
+        if($codigo -le 2){$codigo=[int]$m.MemoryType}
+        $tipo=$tipos[$codigo]
+        if(!$tipo){$tipo='Indisponivel'}
+        [ordered]@{
+            Slot=$m.DeviceLocator
+            Tipo=$tipo
+            VelocidadeNominalMTs=if($m.Speed -gt 0 -and $m.Speed -notin 65535,4294967295){$m.Speed}else{$null}
+            VelocidadeConfiguradaMTs=if($m.ConfiguredClockSpeed -gt 0 -and $m.ConfiguredClockSpeed -notin 65535,4294967295){$m.ConfiguredClockSpeed}else{$null}
+        }
+    }
+}
 
 function Get-DiscosFisicos {
     try{
@@ -623,6 +646,8 @@ function Invoke-Coleta {
         }
     }
     if($Modo -eq 'Inicializacao'){
+        $dados.ModulosMemoria=@(Get-ModulosMemoria)
+        if(!$dados.ModulosMemoria.Count){'[AVISO] Dados dos modulos de memoria indisponiveis'}
         $dados.DiscosFisicos=@(Get-DiscosFisicos)
         if(!$dados.DiscosFisicos.Count){'[AVISO] Discos fisicos indisponiveis'}
         $dados.Bateria=Get-SaudeBaterias

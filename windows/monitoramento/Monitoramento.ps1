@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.5.0'
+$versaoMonitoramento = '1.5.1'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -406,6 +406,38 @@ function Get-DiscoSistema([string]$unidade){
     }
 }
 
+function ConvertTo-BateriaAtual($status){
+    $r=[ordered]@{CargaPercentual=$null;ConectadaTomada=$null;Estado='Indisponivel';AutonomiaMinutos=$null}
+    if($null -eq $status){return $r}
+    $flags=[int]$status.BatteryChargeStatus
+    if($flags -eq 255){return $r}
+    if($flags -band 128){$r.Estado='Sem bateria';return $r}
+    $energia=[int]$status.PowerLineStatus
+    $fracao=$status.BatteryLifePercent
+    if($null -ne $fracao -and $fracao -ge 0 -and $fracao -le 1){
+        $r.CargaPercentual=[int][math]::Round(100.0*$fracao)
+    }
+    if($energia -in 0,1){$r.ConectadaTomada=($energia -eq 1)}
+    if($flags -band 8){$r.Estado='Carregando'}
+    elseif($energia -eq 0){
+        $r.Estado='Descarregando'
+        $segundos=$status.BatteryLifeRemaining
+        if($null -ne $segundos -and $segundos -ge 0){
+            $r.AutonomiaMinutos=[int][math]::Floor($segundos/60.0)
+        }
+    }elseif($energia -eq 1){
+        $r.Estado=if($r.CargaPercentual -eq 100){'Carregada'}else{'Na tomada sem carregar'}
+    }
+    return $r
+}
+
+function Get-BateriaAtual {
+    try{
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        return ConvertTo-BateriaAtual ([System.Windows.Forms.SystemInformation]::PowerStatus)
+    }catch{return ConvertTo-BateriaAtual $null}
+}
+
 function Get-Dinamicos($so,$pc){
     $cpu=$null
     try{
@@ -432,6 +464,7 @@ function Get-Dinamicos($so,$pc){
         Discos=$discos
         IpPublico=$publico
         IPsLocais=$ips
+        BateriaAtual=Get-BateriaAtual
         TempoLigadoSegundos=[math]::Floor(((Get-Date)-$so.LastBootUpTime).TotalSeconds)
     }
 }

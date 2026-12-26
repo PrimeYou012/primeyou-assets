@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.6.1'
+$versaoMonitoramento = '1.6.2'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -591,7 +591,6 @@ function Get-Dinamicos($so,$pc){
     $livre=$so.FreePhysicalMemory*1KB
     $total=$pc.TotalPhysicalMemory
     [ordered]@{
-        UsuarioConsole=$pc.UserName
         CpuUsoPercentual=$cpu
         MemoriaLivreGiB=[math]::Round($livre/1GB,2)
         MemoriaUsadaGiB=[math]::Round(($total-$livre)/1GB,2)
@@ -753,13 +752,24 @@ function Invoke-Coleta {
             else{"[AVISO] $campo indisponivel na inicializacao"}
         }
     }
+    $variaveis=Get-Dinamicos $so $pc
+    $variaveis.UsoGPUs=@(Get-UsoVideo $fixos.GPUs)
+    if($Modo -eq 'Inicializacao'){
+        # Atualizar a unidade do Windows sem descartar as outras unidades do inventario.
+        if($variaveis.Discos.Count){
+            $outras=@($fixos.Discos | Where-Object {$_.Unidade -ne $so.SystemDrive})
+            $variaveis.Discos=@($variaveis.Discos)+$outras
+        }else{
+            $variaveis.Remove('Discos')
+            '[AVISO] Uso da unidade do Windows indisponivel'
+        }
+    }
+    foreach($campo in $variaveis.Keys){$dados[$campo]=$variaveis[$campo]}
     if($Modo -eq 'Sessao'){
-        $variaveis=Get-Dinamicos $so $pc
-        $variaveis.UsoGPUs=@(Get-UsoVideo $fixos.GPUs)
         if((Get-CimInstance Win32_ComputerSystem).UserName -ne $pc.UserName){
             return '[IGNORADO] Sessao alterada durante a coleta.'
         }
-        foreach($campo in $variaveis.Keys){$dados[$campo]=$variaveis[$campo]}
+        $dados.UsuarioConsole=$pc.UserName
         foreach($campo in 'CpuUsoPercentual','MemoriaUsoPercentual','Discos','UsuarioConsole','IpPublico','IPsLocais'){
             if($null -ne $dados[$campo] -and @($dados[$campo]).Count){"[SUCESSO] $campo"}
             else{"[FALHA] $campo";$script:parcial=$true}

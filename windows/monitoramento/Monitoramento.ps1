@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $configLocal = '__CONFIG_DPAPI__'
-$versaoMonitoramento = '1.6.0'
+$versaoMonitoramento = '1.6.1'
 $Pasta = $PSScriptRoot
 
 function Get-Identidade { [Security.Principal.WindowsIdentity]::GetCurrent() }
@@ -569,6 +569,14 @@ function Get-BateriaAtual {
     }catch{return ConvertTo-BateriaAtual $null}
 }
 
+function Get-IPsMonitoramento {
+    $ips=@()
+    try{$ips=@(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True'|ForEach-Object {$_.IPAddress}|Where-Object {$_})}catch{}
+    $publico=$null
+    try{$publico=([ipaddress](Invoke-RestMethod -Uri 'https://api.ipify.org?format=json' -TimeoutSec 8).ip).ToString()}catch{}
+    return [ordered]@{IpPublico=$publico;IPsLocais=$ips}
+}
+
 function Get-Dinamicos($so,$pc){
     $cpu=$null
     try{
@@ -580,10 +588,6 @@ function Get-Dinamicos($so,$pc){
     }
     $discos=@()
     try{$discos=@(Get-DiscoSistema $so.SystemDrive)}catch{}
-    $ips=@()
-    try{$ips=@(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True'|ForEach-Object {$_.IPAddress}|Where-Object {$_})}catch{}
-    $publico=$null
-    try{$publico=([ipaddress](Invoke-RestMethod -Uri 'https://api.ipify.org?format=json' -TimeoutSec 8).ip).ToString()}catch{}
     $livre=$so.FreePhysicalMemory*1KB
     $total=$pc.TotalPhysicalMemory
     [ordered]@{
@@ -593,8 +597,6 @@ function Get-Dinamicos($so,$pc){
         MemoriaUsadaGiB=[math]::Round(($total-$livre)/1GB,2)
         MemoriaUsoPercentual=[math]::Round(100*(1-$livre/$total),1)
         Discos=$discos
-        IpPublico=$publico
-        IPsLocais=$ips
         BateriaAtual=Get-BateriaAtual
         TempoLigadoSegundos=[math]::Floor(((Get-Date)-$so.LastBootUpTime).TotalSeconds)
     }
@@ -741,6 +743,15 @@ function Invoke-Coleta {
         foreach($campo in $fixos.Keys){$dados[$campo]=$fixos[$campo]}
     }else{
         foreach($prop in $fixos.PSObject.Properties){$dados[$prop.Name]=$prop.Value}
+    }
+    $rede=Get-IPsMonitoramento
+    $dados.IpPublico=$rede.IpPublico
+    $dados.IPsLocais=$rede.IPsLocais
+    if($Modo -eq 'Inicializacao'){
+        foreach($campo in 'IpPublico','IPsLocais'){
+            if($dados[$campo]){"[SUCESSO] $campo"}
+            else{"[AVISO] $campo indisponivel na inicializacao"}
+        }
     }
     if($Modo -eq 'Sessao'){
         $variaveis=Get-Dinamicos $so $pc
